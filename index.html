@@ -6045,9 +6045,20 @@ function frame(now){
 //  실시간 글로벌 랭킹 (Netlify Functions + Blobs, 오류 시 로컬 폴백)
 // ============================================================
 const RANK_CACHE_KEY = 'ssalmeok_rank_cache_v2';
+const STATIC_HOST = (function(){ try { return /\.github\.io$/i.test(location.hostname) || location.protocol === 'file:'; } catch (e) { return false; } })();
 async function fetchRank(force){
   if (rank.loading) return;
   if (!force && Date.now() - rankLastFetch < 6000) return;
+  if (STATIC_HOST){
+    // GitHub Pages 등 정적 호스팅: 서버 함수(/api/rank)가 없으므로 요청 없이 로컬 랭킹 폴백
+    rank.mode = 'local'; rank.error = null; rank.loading = false;
+    try {
+      const si0 = seasonInfo().id;
+      const raw = localStorage.getItem(RANK_CACHE_KEY);
+      if (raw){ const c = JSON.parse(raw); if (c && c.season === si0){ rank.cacheSeason = si0; rank.top = c.top || []; rank.total = c.total || 0; rank.me = null; } }
+    } catch (e) {}
+    return;
+  }
   rank.loading = true; rankLastFetch = Date.now();
   const si = seasonInfo().id;
   try {
@@ -6070,6 +6081,14 @@ async function postRank(){
   if (!state.nickname){ openModal('nick'); return false; }
   if (rankPosting) return false;
   const si = seasonInfo().id;
+  if (STATIC_HOST){
+    // 정적 호스팅: 서버 대신 이 기기의 기록을 로컬 랭킹으로 저장
+    rank.mode = 'local'; rank.error = null;
+    try { localStorage.setItem('ssalmeok_local_score', JSON.stringify({ season: si, nickname: state.nickname, score: seasonScore(), style: state.style, at: Date.now() })); } catch (e) {}
+    state.rankLastPost = Date.now();
+    toast(t('rankSubmitted'), 1500); sfx.play('quest');
+    saveState(); return true;
+  }
   const payload = { season: si, deviceId: state.deviceId, nickname: state.nickname, lang, country: state.country || countryCode(), score: Math.min(9999999, seasonScore()), style: state.style };
   rankPosting = true;
   try {
