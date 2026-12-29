@@ -662,6 +662,7 @@ Object.assign(I18N.kr, {
   rankNickDesc: '글로벌 랭킹에 표시할 닉네임 (2~16자). 닉네임·언어·국가·시즌 점수만 서버에 저장됩니다.',
   rankNickPh: '닉네임 (2~16자)', rankNickSave: '저장', rankNickCancel: '취소',
   rankNickBad: '닉네임은 2~16자로 입력해 주세요', rankRefresh: '새로고침',
+  rankShare: '공유', rankCard: '카드 저장', shareCopied: '결과를 복사했어요 — 붙여넣어 공유하세요', shareFailed: '공유에 실패했어요', cardSaved: '성장 카드를 저장했어요 — 공유 시트로 보내세요', inviteToast: '🎉 친구 초대 링크로 왔어요! +1,000🪙 웰컴 보너스',
   rankYouTag: '나', rankFooter: 'Top 20 · 시즌 {s}', rankStyleCol: '스타일',
   rankSeasonBest: '내 시즌 최고', rankLocalNote: '오프라인 — 이 기기 기록만 표시 중',
   // B2B
@@ -722,6 +723,7 @@ Object.assign(I18N.en, {
   rankNickDesc: 'Nickname shown on the global ranking (2–16 chars). Only nickname, language, country and season score are stored.',
   rankNickPh: 'Nickname (2–16 chars)', rankNickSave: 'Save', rankNickCancel: 'Cancel',
   rankNickBad: 'Nickname must be 2–16 characters', rankRefresh: 'Refresh',
+  rankShare: 'Share', rankCard: 'Save card', shareCopied: 'Copied — paste to share', shareFailed: 'Share failed', cardSaved: 'Saved growth card — send it from the share sheet', inviteToast: '🎉 You joined via an invite link! +1,000🪙 welcome bonus',
   rankYouTag: 'You', rankFooter: 'Top 20 · Season {s}', rankStyleCol: 'Style',
   rankSeasonBest: 'My season best', rankLocalNote: 'Offline — showing this device record only',
   b2bTitle: '🎮 B2B Brand & Creator Custom Demo',
@@ -780,6 +782,7 @@ Object.assign(I18N.jp, {
   rankNickDesc: '世界ランキングに表示するニックネーム（2〜16文字）。ニックネーム・言語・国・シーズンスコアのみサーバーに保存されます。',
   rankNickPh: 'ニックネーム（2〜16文字）', rankNickSave: '保存', rankNickCancel: 'キャンセル',
   rankNickBad: 'ニックネームは2〜16文字で入力してください', rankRefresh: '更新',
+  rankShare: '共有', rankCard: 'カード保存', shareCopied: 'コピーしました — 貼り付けて共有', shareFailed: '共有に失敗しました', cardSaved: '成長カードを保存しました — 共有シートから送信', inviteToast: '🎉 招待リンクから来ました！+1,000🪙 ウェルカムボーナス',
   rankYouTag: '自分', rankFooter: 'Top 20 · シーズン {s}', rankStyleCol: 'スタイル',
   rankSeasonBest: '今シーズン最高', rankLocalNote: 'オフライン — この端末の記録のみ表示中',
   b2bTitle: '🎮 B2B ブランド・YouTuber向けカスタムデモ',
@@ -3097,7 +3100,7 @@ function petPi(){
 }
 
 // ---------- 회귀 2000 멀티버스 연동 (한정 패밀리어 「2000년 회귀자」) ----------
-const REGRESS_URL = 'https://hoegwi2000.netlify.app/?from=ssalmeok';
+const REGRESS_URL = 'https://ystg22-max.github.io/hoegwi2000/?from=ssalmeok';
 const CROSS_FLAG_KEY = 'ssalmeok_cross_claimed_v1';
 const CROSS_TIERS = ['legend', 'rich', 'survivor'];
 let crossResult = null;        // { ok, tier, code, gold, lim, error }
@@ -5085,6 +5088,98 @@ function rankRowsForDisplay(){
   else if (rank.me){ me.rank = rank.me.rank; }
   return { rows: merged, me, live, total: live ? Math.max(merged.length, rank.total || 0) : merged.length };
 }
+function ssalmeokInviteUrl(){
+  try { if (location.protocol === 'http:' || location.protocol === 'https:') return location.origin + location.pathname + '?invite=1'; } catch (e) {}
+  return 'https://ystg22-max.github.io/ssalmeok-tycoon/?invite=1';
+}
+function ssalmeokStyleName(){
+  const k = state.style || 'miner';
+  return t('style' + k.charAt(0).toUpperCase() + k.slice(1));
+}
+function ssalmeokShareText(){
+  const nick = state.nickname || (lang === 'en' ? 'Player' : lang === 'jp' ? 'プレイヤー' : '플레이어');
+  const pc = state.prestige && state.prestige.count ? ((lang === 'en' ? ' · Prestige ' : lang === 'jp' ? ' · 転生 ' : ' · 환생 ') + state.prestige.count + (lang === 'en' ? '' : '회') + ' (+' + Math.round(prestigePct()) + '%)') : '';
+  return [
+    '🏆 ' + t('fullTitle') + ' — ' + t('rankSeasonBest') + ' ' + fmt(seasonScore()) + '🪙',
+    nick + ' · ' + ssalmeokStyleName() + pc + ' · ' + fmt(netWorth()) + '🪙',
+    (lang === 'en' ? 'Beat my score in the same season 👉 ' : lang === 'jp' ? '同じシーズンで勝負しよう 👉 ' : '같은 시즌 랭킹에서 겨뤄보자 👉 ') + ssalmeokInviteUrl()
+  ].join('\n');
+}
+function copySsalmeokText(text, onDone){
+  function legacy(){
+    let ok = false;
+    try { const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.top = '0'; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); document.body.removeChild(ta); } catch (e) {}
+    onDone(ok);
+  }
+  try { if (navigator.clipboard && window.isSecureContext){ navigator.clipboard.writeText(text).then(() => onDone(true), legacy); return; } } catch (e) {}
+  legacy();
+}
+function shareSsalmeok(){
+  sfx.ensure(); sfx.play('click');
+  const text = ssalmeokShareText();
+  const title = t('fullTitle') + ' — ' + fmt(seasonScore()) + '🪙';
+  if (navigator.share){
+    navigator.share({ title, text }).then(() => { toast(t('cardSaved'), 1800); }, (err) => { if (err && err.name === 'AbortError') return; copySsalmeokText(text, (ok) => toast(ok ? t('shareCopied') : t('shareFailed'), 2200)); });
+    return;
+  }
+  copySsalmeokText(text, (ok) => toast(ok ? t('shareCopied') : t('shareFailed'), 2200));
+}
+function saveSsalmeokCard(){
+  try {
+    sfx.ensure(); sfx.play('click');
+    const W = 1080, H = 1080, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const gr = g.createLinearGradient(0, 0, W, H); gr.addColorStop(0, '#0b1330'); gr.addColorStop(1, '#243a6b');
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(255,200,74,.16)'; g.beginPath(); g.arc(920, 150, 260, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffd35c'; g.font = '900 56px Jua, Pretendard, "Noto Sans KR", sans-serif'; g.fillText(t('fullTitle'), 76, 130);
+    g.fillStyle = 'rgba(255,255,255,.62)'; g.font = '700 26px Pretendard, "Noto Sans KR", sans-serif'; g.fillText(t('subtitle').slice(0, 64), 78, 180);
+    g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(76, 220, 928, 2);
+    const nick = state.nickname || (lang === 'en' ? 'Player' : lang === 'jp' ? 'プレイヤー' : '플레이어');
+    g.fillStyle = '#eef3ff'; g.font = '900 64px Pretendard, "Noto Sans KR", sans-serif'; g.fillText(nick.slice(0, 16), 76, 320);
+    g.fillStyle = '#ffd35c'; g.font = '900 34px Pretendard, "Noto Sans KR", sans-serif'; g.fillText(t('rankSeasonBest'), 76, 420);
+    g.fillStyle = '#ffe58a'; g.font = '900 110px Pretendard, "Noto Sans KR", sans-serif'; g.fillText(fmt(seasonScore()) + '🪙', 76, 530);
+    const rows = [
+      [t('fullTitle').includes('타이쿤') ? '내 자산' : (lang === 'en' ? 'Net worth' : '資産'), fmt(netWorth()) + '🪙'],
+      [lang === 'en' ? 'Style' : lang === 'jp' ? 'スタイル' : '스타일', ssalmeokStyleName()],
+      [lang === 'en' ? 'Prestige' : lang === 'jp' ? '転生' : '환생', (state.prestige.count || 0) + (lang === 'en' ? 'x' : '회') + ' · +' + Math.round(prestigePct()) + '%'],
+      [lang === 'en' ? 'Codex' : lang === 'jp' ? '図鑑' : '도감', (state.gacha.owned.length || 0) + ' / ' + B.items.length]
+    ];
+    let y = 620;
+    g.font = '800 42px Pretendard, "Noto Sans KR", sans-serif';
+    for (const [k, v] of rows){
+      g.fillStyle = 'rgba(200,214,240,.82)'; g.fillText(k, 76, y);
+      g.fillStyle = '#ffffff'; g.textAlign = 'right'; g.fillText(String(v), 1004, y); g.textAlign = 'left';
+      y += 70;
+    }
+    g.fillStyle = 'rgba(255,255,255,.6)'; g.font = '700 30px Pretendard, "Noto Sans KR", sans-serif';
+    g.fillText('👉 ' + ssalmeokInviteUrl(), 76, 1006, 940);
+    c.toBlob((blob) => {
+      if (!blob){ toast(t('shareFailed'), 1800); return; }
+      const u = URL.createObjectURL(blob); const a = document.createElement('a');
+      a.href = u; a.download = '쌀먹타이쿤_성장카드_' + fmt(seasonScore()) + '.png';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(u); } catch (e) {} }, 4000);
+      toast(t('cardSaved'), 2200);
+    }, 'image/png');
+  } catch (e) { toast(t('shareFailed'), 1800); }
+}
+function handleInviteQuery(){
+  try {
+    const q = new URLSearchParams(location.search);
+    if (!q.get('invite')) return;
+    let claimed = false;
+    try { claimed = localStorage.getItem('ssalmeok_invite_claimed') === '1'; } catch (e) {}
+    if (!claimed){
+      state.gold += 1000;
+      try { localStorage.setItem('ssalmeok_invite_claimed', '1'); } catch (e) {}
+      updateNetWorth(); saveState();
+      setTimeout(() => { toast(t('inviteToast'), 2800); }, 500);
+    }
+    try { const u = new URL(location.href); u.searchParams.delete('invite'); history.replaceState(null, '', u.pathname + (u.search ? u.search : '') + u.hash); } catch (e) {}
+  } catch (e) {}
+}
+
 function drawRankPanel(){
   const p = LY.panel; UIK.panel(ctx, p.x, p.y, p.w, p.h, { fill: 'rgba(13,18,36,.94)', border: 'rgba(110,135,190,.45)' });
   const pad = isMobile ? 8 : 10, iw = p.w - pad * 2;
@@ -5171,6 +5266,8 @@ function drawRankPanel(){
   UIK.text(ctx, disp.live ? t('rankNote') : t('rankLocalNote'), p.x + pad, by + 8, { size: isMobile ? 8 : 8.5, weight: '600', color: 'rgba(150,168,205,.85)', maxW: iw, minSize: 6.5 });
   UIK.button(ctx, 'rankRefresh', p.x + pad, by + 22, isMobile ? 70 : 78, 24, { label: t('rankRefresh'), size: 9, weight: '800', fill: 'rgba(24,32,60,.95)', accent: '#4cd7ff', border: 'rgba(120,160,220,.55)', textColor: '#cfe0ff', padX: 5, radius: 6, onClick: () => fetchRank(true) });
   UIK.button(ctx, 'rankHub', p.x + pad + (isMobile ? 74 : 82), by + 22, isMobile ? 78 : 92, 24, { label: '🌌 ' + t('hubBtn'), size: 9, weight: '800', fill: 'rgba(30,20,70,.95)', accent: '#b78bff', border: 'rgba(183,139,255,.55)', textColor: '#d9c8ff', padX: 5, radius: 6, onClick: () => openModal('hub') });
+  UIK.button(ctx, 'rankShare', p.x + pad + (isMobile ? 156 : 178), by + 22, isMobile ? 58 : 66, 24, { label: t('rankShare'), size: 9, weight: '800', fill: 'rgba(14,44,66,.95)', accent: '#4cd7ff', border: 'rgba(76,215,255,.65)', textColor: '#9fe8ff', padX: 4, radius: 6, onClick: () => shareSsalmeok() });
+  UIK.button(ctx, 'rankCard', p.x + pad + (isMobile ? 218 : 248), by + 22, isMobile ? 76 : 84, 24, { label: t('rankCard'), size: 9, weight: '800', fill: 'rgba(70,54,14,.95)', accent: '#ffc84a', border: 'rgba(255,200,74,.7)', textColor: '#ffe58a', padX: 4, radius: 6, onClick: () => saveSsalmeokCard() });
 }
 
 // ---------- 텍스트 줄바꿈 (잘림 없이) ----------
@@ -6124,6 +6221,7 @@ function init(){
   resetNodes();
   initPlots();
   handleCrossQuery();
+  handleInviteQuery();
   const bootCross = pendingCrossModal;
   document.documentElement.dataset.theme = theme;
   mapCanvas = ART.buildMap(theme);
@@ -6207,7 +6305,8 @@ function init(){
     crossFlag: () => { try { return localStorage.getItem(CROSS_FLAG_KEY); } catch (e) { return null; } },
     spawnBoss: () => { if (!boss) spawnBoss(); return boss ? { hp: boss.hp, maxHp: boss.maxHp, time: boss.time } : null; },
     getTouchControls: () => ({ act: { x: actBtnPos.x, y: actBtnPos.y, r: actBtnPos.r }, joy: { x: joyCenter.x, y: joyCenter.y, r: joyCenter.r } }),
-    refreshRank: () => fetchRank(true), postRank
+    refreshRank: () => fetchRank(true), postRank,
+    shareText: ssalmeokShareText, share: shareSsalmeok, saveCard: saveSsalmeokCard, invite: handleInviteQuery
   };
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
