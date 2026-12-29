@@ -1152,18 +1152,21 @@ Object.assign(I18N.kr, {
   slMoreTitle: '🎬 스튜디오 림 더 보기',
   slShowreel: '45초 쇼릴', slRoi: '무료 ROI 진단', slSaju: '2027 무료 사주', slStore: '게임·BGM 스토어',
   slLantern: '야부엉 등불탑 (신작)',
+  slChalk: '한붓 칠판 (신작)',
   b2bShowreel: '쇼릴', b2bRoi: '무료 15초 시안', b2bHub: '포트폴리오'
 });
 Object.assign(I18N.en, {
   slMoreTitle: '🎬 More from Studio Lim',
   slShowreel: '45s Showreel', slRoi: 'Free ROI Check', slSaju: 'Free 2027 Saju', slStore: 'Game & BGM Store',
   slLantern: 'Lantern Tower (new)',
+  slChalk: 'One Stroke Chalk (new)',
   b2bShowreel: 'Showreel', b2bRoi: 'Free 15s Sample', b2bHub: 'Portfolio'
 });
 Object.assign(I18N.jp, {
   slMoreTitle: '🎬 スタジオ・リムをもっと見る',
   slShowreel: '45秒ショーリール', slRoi: '無料ROI診断', slSaju: '2027 無料四柱推命', slStore: 'ゲーム・BGMストア',
   slLantern: 'ヤブオン灯籠塔 (新作)',
+  slChalk: '一筆チョーク (新作)',
   b2bShowreel: 'ショーリール', b2bRoi: '無料15秒サンプル', b2bHub: 'ポートフォリオ'
 });
 
@@ -3194,6 +3197,7 @@ function petPi(){
 // ---------- 회귀 2000 멀티버스 연동 (한정 패밀리어 「2000년 회귀자」) ----------
 const REGRESS_URL = 'https://ystg22-max.github.io/hoegwi2000/?from=ssalmeok';
 const LANTERN_URL = 'https://ystg22-max.github.io/lantern-tower/';
+const CHALK_URL = 'https://ystg22-max.github.io/one-stroke-chalk/';
 const SL_URLS = {
   showreel: 'https://ystg22-max.github.io/showreel.html',
   roi: 'https://ystg22-max.github.io/roi.html',
@@ -5609,6 +5613,8 @@ function drawSupportModal(){
     UIK.button(ctx, 'slStore', x0 + bw2 + 6, y, bw2, bh2, Object.assign({ label: '🎮 ' + t('slStore') }, slOpt(() => { slGo('support', 'itch', SL_URLS.store); sfx.play('click'); })));
     y += bh2 + 6;
     UIK.button(ctx, 'slLantern', x0, y, iw, bh2, Object.assign({ label: '🕯️ ' + t('slLantern') }, slOpt(() => { slGo('support', 'lantern', LANTERN_URL); sfx.play('click'); })));
+    y += bh2 + 6;
+    UIK.button(ctx, 'slChalk', x0, y, iw, bh2, Object.assign({ label: '🖍️ ' + t('slChalk') }, slOpt(() => { slGo('support', 'chalk', CHALK_URL); sfx.play('click'); })));
     y += bh2 + 8;
   }
   wrapText(ctx, t('supportNote'), x0, y, iw, isMobile ? 9 : 9.5, 'rgba(150,168,205,.85)', 3, { weight: '600' });
