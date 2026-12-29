@@ -35,6 +35,80 @@ body{user-select:none;-webkit-user-select:none;overscroll-behavior:none;}
 
 html.nl-badge #game{height:calc(100vh - 64px);height:calc(100dvh - 64px);}
 </style>
+<!-- Studio Lim web-game funnel instrumentation (GA4 G-RQKNPBHQ00) — offline/ad-block safe -->
+<script>
+(function(){
+  var ID='G-RQKNPBHQ00', GAME='ssalmeok-tycoon', KEY='ssalmeok';
+  var w=window;
+  w.dataLayer=w.dataLayer||[];
+  w.gtag=w.gtag||function(){ w.dataLayer.push(arguments); };
+  var S=w.__SLGA=w.__SLGA||{id:ID,game:GAME,key:KEY,loaded:false,blocked:false,events:[]};
+  function entryUtm(){
+    var o={};
+    try{ var q=new URLSearchParams(w.location.search);
+      ['utm_source','utm_medium','utm_content'].forEach(function(k){ var v=q.get(k); if(v) o[k]=String(v).slice(0,80); });
+    }catch(e){}
+    return o;
+  }
+  S.entry=entryUtm;
+  S.content=function(place,target){ return KEY+'_'+place+'_'+target; };
+  S.track=function(name,params){
+    try{
+      var ev={game:GAME};
+      if(params) for(var k in params) ev[k]=params[k];
+      if(name==='play_start'||name==='ending'){
+        if(ev.utm_content===undefined){
+          var u=entryUtm();
+          ev.in_utm_source=u.utm_source||'direct';
+          ev.in_utm_content=u.utm_content||'';
+        }
+      }
+      S.events.push({name:name,params:ev,t:Date.now()});
+      if(S.events.length>200) S.events.shift();
+      w.gtag('event',name,ev);
+      try{ localStorage.setItem('sl.ga.events.v1', JSON.stringify(S.events.slice(-30))); }catch(e){}
+    }catch(e){}
+  };
+  S.cta=function(place,target,url){
+    var u=String(url||'');
+    if(!/^https?:\/\//i.test(u)) return u;
+    if(/[?&]utm_content=/.test(u)) return u;
+    return u+(u.indexOf('?')>=0?'&':'?')+'utm_source=webgame&utm_medium=cta&utm_content='+encodeURIComponent(S.content(place,target));
+  };
+  S.outbound=function(place,target,url){
+    try{
+      var host='';
+      try{ host=new URL(String(url||''), w.location.href).host; }catch(e){}
+      S.track('outbound_click',{place:place,target:target,host:host,utm_content:S.content(place,target),link_url:String(url||'').slice(0,100)});
+    }catch(e){}
+  };
+  function wire(){
+    try{
+      var as=document.querySelectorAll('a[data-sl-cta]');
+      for(var i=0;i<as.length;i++){
+        var a=as[i];
+        if(a.__slWired) continue; a.__slWired=true;
+        (function(el){
+          var p=(el.getAttribute('data-sl-cta')||'').split(':');
+          el.addEventListener('click',function(){ S.outbound(p[0],p[1],el.href||el.getAttribute('href')||''); },true);
+        })(a);
+      }
+    }catch(e){}
+  }
+  S.wire=wire;
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wire); else wire();
+  try{ w.gtag('js', new Date()); w.gtag('config', ID, {anonymize_ip:true, send_page_view:true}); }catch(e){}
+  try{
+    if(navigator.onLine!==false){
+      var sc=document.createElement('script'); sc.async=true;
+      sc.src='https://www.googletagmanager.com/gtag/js?id='+encodeURIComponent(ID);
+      sc.onload=function(){ S.loaded=true; };
+      sc.onerror=function(){ S.blocked=true; };
+      document.head.appendChild(sc);
+    } else { S.blocked=true; }
+  }catch(e){ S.blocked=true; }
+})();
+</script>
 </head>
 <body>
 <canvas id="game" aria-label="메타버스 쌀먹 타이쿤 게임 화면"></canvas>
@@ -1077,16 +1151,19 @@ Object.assign(I18N.jp, {
 Object.assign(I18N.kr, {
   slMoreTitle: '🎬 스튜디오 림 더 보기',
   slShowreel: '45초 쇼릴', slRoi: '무료 ROI 진단', slSaju: '2027 무료 사주', slStore: '게임·BGM 스토어',
+  slLantern: '야부엉 등불탑 (신작)',
   b2bShowreel: '쇼릴', b2bRoi: '무료 15초 시안', b2bHub: '포트폴리오'
 });
 Object.assign(I18N.en, {
   slMoreTitle: '🎬 More from Studio Lim',
   slShowreel: '45s Showreel', slRoi: 'Free ROI Check', slSaju: 'Free 2027 Saju', slStore: 'Game & BGM Store',
+  slLantern: 'Lantern Tower (new)',
   b2bShowreel: 'Showreel', b2bRoi: 'Free 15s Sample', b2bHub: 'Portfolio'
 });
 Object.assign(I18N.jp, {
   slMoreTitle: '🎬 スタジオ・リムをもっと見る',
   slShowreel: '45秒ショーリール', slRoi: '無料ROI診断', slSaju: '2027 無料四柱推命', slStore: 'ゲーム・BGMストア',
+  slLantern: 'ヤブオン灯籠塔 (新作)',
   b2bShowreel: 'ショーリール', b2bRoi: '無料15秒サンプル', b2bHub: 'ポートフォリオ'
 });
 
@@ -3116,6 +3193,7 @@ function petPi(){
 
 // ---------- 회귀 2000 멀티버스 연동 (한정 패밀리어 「2000년 회귀자」) ----------
 const REGRESS_URL = 'https://ystg22-max.github.io/hoegwi2000/?from=ssalmeok';
+const LANTERN_URL = 'https://ystg22-max.github.io/lantern-tower/';
 const SL_URLS = {
   showreel: 'https://ystg22-max.github.io/showreel.html',
   roi: 'https://ystg22-max.github.io/roi.html',
@@ -3123,6 +3201,8 @@ const SL_URLS = {
   hub: 'https://ystg22-max.github.io/'
 };
 function sajuUrl(){ return 'https://ystg22-max.github.io/saju/' + ({ kr: 'ko', en: 'en', jp: 'ja' }[lang] || 'ko') + '/'; }
+function slCta(place, target, url){ try { return (window.__SLGA && window.__SLGA.cta) ? window.__SLGA.cta(place, target, url) : url; } catch (e) { return url; } }
+function slGo(place, target, url){ try { var u = slCta(place, target, url); if (window.__SLGA) window.__SLGA.outbound(place, target, u); window.open(u, '_blank', 'noopener'); } catch (e) { try { window.open(url, '_blank', 'noopener'); } catch (e2) {} } }
 const CROSS_FLAG_KEY = 'ssalmeok_cross_claimed_v1';
 const CROSS_TIERS = ['legend', 'rich', 'survivor'];
 let crossResult = null;        // { ok, tier, code, gold, lim, error }
@@ -3361,6 +3441,7 @@ function resolveSurprise(choice){
 function prestigeGainNow(){ return BC.prestigeGain(netWorth()); }
 function doPrestige(){
   const gain = prestigeGainNow();
+  const __slNetBefore = Math.round(netWorth());
   if (gain <= 0){ toast(t('prestigeNeed'), 1800); sfx.play('err'); return false; }
   state.prestige.count = (state.prestige.count || 0) + 1;
   state.prestige.points = (state.prestige.points || 0) + gain;
@@ -3378,6 +3459,7 @@ function doPrestige(){
   addRing(player.x, player.y - 10, '#ffd35c', 160, 6, 0.7); addRing(player.x, player.y - 10, '#ffffff', 110, 4, 0.5);
   addParticles(player.x, player.y - 20, 46, '#ffd35c', 280, 5, 80);
   updateNetWorth(); saveState();
+  try { if (window.__SLGA) window.__SLGA.track('ending', { kind: 'prestige', run: state.prestige.count, points: state.prestige.points, net_worth: __slNetBefore }); } catch (e) {}
   return true;
 }
 const pi = { x: 610, y: 450, vx: 0, vy: 0 };
@@ -5509,7 +5591,7 @@ function drawSupportModal(){
   wrapText(ctx, t('supportPerk'), x0 + 12, y + 24, iw - 24, isMobile ? 10 : 11, '#ffe9b0', 2, { weight: '700' });
   y += 32 + perkLines + 10;
   // Ko-fi 버튼
-  UIK.button(ctx, 'kofiBtn', x0, y, iw, 40, { label: '☕ ' + t('supportKofi'), size: 13, weight: '900', active: true, fill: 'rgba(255,143,181,.95)', accent: '#ffd0e0', border: 'rgba(255,180,205,.9)', textColor: '#2a0e18', onClick: () => { window.open('https://ko-fi.com/studiolimai', '_blank', 'noopener'); sfx.play('click'); } });
+  UIK.button(ctx, 'kofiBtn', x0, y, iw, 40, { label: '☕ ' + t('supportKofi'), size: 13, weight: '900', active: true, fill: 'rgba(255,143,181,.95)', accent: '#ffd0e0', border: 'rgba(255,180,205,.9)', textColor: '#2a0e18', onClick: () => { slGo('support', 'kofi', 'https://ko-fi.com/studiolimai'); sfx.play('click'); } });
   y += 48;
   // 코스튬 미리보기 토글
   UIK.button(ctx, 'costumeBtn', x0, y, iw, 36, { label: state.costume ? t('supportPreviewOff') : t('supportPreviewOn'), size: 11.5, weight: '800', active: state.costume, fill: state.costume ? 'rgba(70,54,14,.95)' : 'rgba(24,32,60,.95)', accent: '#ffc84a', border: 'rgba(130,155,210,.55)', textColor: state.costume ? '#ffe58a' : '#e6eeff', onClick: () => { state.costume = !state.costume; toast(state.costume ? t('tCostumeOn') : t('tCostumeOff'), 1400); sfx.play(state.costume ? 'upgrade' : 'toggle'); saveState(); } });
@@ -5520,11 +5602,13 @@ function drawSupportModal(){
   {
     const bw2 = (iw - 6) / 2, bh2 = 30;
     const slOpt = (onClick) => ({ size: isMobile ? 9.5 : 10.5, weight: '800', fill: 'rgba(14,44,66,.95)', accent: '#4cd7ff', border: 'rgba(76,215,255,.55)', textColor: '#9fe8ff', padX: 4, radius: 7, onClick });
-    UIK.button(ctx, 'slShowreel', x0, y, bw2, bh2, Object.assign({ label: '🎬 ' + t('slShowreel') }, slOpt(() => { window.open(SL_URLS.showreel, '_blank', 'noopener'); sfx.play('click'); })));
-    UIK.button(ctx, 'slRoi', x0 + bw2 + 6, y, bw2, bh2, Object.assign({ label: '🧲 ' + t('slRoi') }, slOpt(() => { window.open(SL_URLS.roi, '_blank', 'noopener'); sfx.play('click'); })));
+    UIK.button(ctx, 'slShowreel', x0, y, bw2, bh2, Object.assign({ label: '🎬 ' + t('slShowreel') }, slOpt(() => { slGo('support', 'showreel', SL_URLS.showreel); sfx.play('click'); })));
+    UIK.button(ctx, 'slRoi', x0 + bw2 + 6, y, bw2, bh2, Object.assign({ label: '🧲 ' + t('slRoi') }, slOpt(() => { slGo('support', 'roi', SL_URLS.roi); sfx.play('click'); })));
     y += bh2 + 6;
-    UIK.button(ctx, 'slSaju', x0, y, bw2, bh2, Object.assign({ label: '🔮 ' + t('slSaju') }, slOpt(() => { window.open(sajuUrl(), '_blank', 'noopener'); sfx.play('click'); })));
-    UIK.button(ctx, 'slStore', x0 + bw2 + 6, y, bw2, bh2, Object.assign({ label: '🎮 ' + t('slStore') }, slOpt(() => { window.open(SL_URLS.store, '_blank', 'noopener'); sfx.play('click'); })));
+    UIK.button(ctx, 'slSaju', x0, y, bw2, bh2, Object.assign({ label: '🔮 ' + t('slSaju') }, slOpt(() => { slGo('support', 'saju', sajuUrl()); sfx.play('click'); })));
+    UIK.button(ctx, 'slStore', x0 + bw2 + 6, y, bw2, bh2, Object.assign({ label: '🎮 ' + t('slStore') }, slOpt(() => { slGo('support', 'itch', SL_URLS.store); sfx.play('click'); })));
+    y += bh2 + 6;
+    UIK.button(ctx, 'slLantern', x0, y, iw, bh2, Object.assign({ label: '🕯️ ' + t('slLantern') }, slOpt(() => { slGo('support', 'lantern', LANTERN_URL); sfx.play('click'); })));
     y += bh2 + 8;
   }
   wrapText(ctx, t('supportNote'), x0, y, iw, isMobile ? 9 : 9.5, 'rgba(150,168,205,.85)', 3, { weight: '600' });
@@ -5558,7 +5642,7 @@ function drawB2BModal(){
   UIK.text(ctx, t('b2bPrice'), x0, y + 8, { size: isMobile ? 11 : 12, weight: '900', color: '#ffd35c', maxW: iw });
   y += 22;
   const cw = (iw - 8) / 3, ch = 36;
-  UIK.button(ctx, 'b2bKofi', x0, y, cw, ch, { label: '☕ ' + t('b2bKofi'), size: isMobile ? 9.5 : 10.5, weight: '900', active: true, fill: 'rgba(70,54,14,.95)', accent: '#ffc84a', border: 'rgba(255,200,74,.75)', textColor: '#ffe58a', padX: 4, onClick: () => { window.open('https://ko-fi.com/studiolimai', '_blank', 'noopener'); sfx.play('click'); } });
+  UIK.button(ctx, 'b2bKofi', x0, y, cw, ch, { label: '☕ ' + t('b2bKofi'), size: isMobile ? 9.5 : 10.5, weight: '900', active: true, fill: 'rgba(70,54,14,.95)', accent: '#ffc84a', border: 'rgba(255,200,74,.75)', textColor: '#ffe58a', padX: 4, onClick: () => { slGo('b2b', 'kofi', 'https://ko-fi.com/studiolimai'); sfx.play('click'); } });
   UIK.button(ctx, 'b2bMail', x0 + cw + 4, y, cw, ch, { label: '✉️ ' + t('b2bMail'), size: isMobile ? 9.5 : 10.5, weight: '800', fill: 'rgba(24,32,62,.95)', border: 'rgba(130,155,210,.55)', textColor: '#e6eeff', padX: 4, onClick: () => { window.open('mailto:ystg22@gmail.com?subject=' + encodeURIComponent('Web game production inquiry'), '_blank'); sfx.play('click'); } });
   UIK.button(ctx, 'b2bInquiry', x0 + (cw + 4) * 2, y, cw, ch, { label: '📝 ' + t('b2bInquiry'), size: isMobile ? 9 : 9.5, weight: '800', fill: 'rgba(14,44,66,.95)', accent: '#4cd7ff', border: 'rgba(76,215,255,.65)', textColor: '#9fe8ff', padX: 3, onClick: () => openModal('inquiry') });
   y += ch + 6;
@@ -5566,9 +5650,9 @@ function drawB2BModal(){
   {
     const sw2 = (iw - 8) / 3, sh2 = 30;
     const b2bOpt = (onClick) => ({ size: isMobile ? 8.5 : 9.5, weight: '800', fill: 'rgba(24,32,62,.95)', accent: '#c9b6ff', border: 'rgba(201,182,255,.6)', textColor: '#e6dcff', padX: 3, radius: 7, onClick });
-    UIK.button(ctx, 'b2bShowreel', x0, y, sw2, sh2, Object.assign({ label: '🎬 ' + t('b2bShowreel') }, b2bOpt(() => { window.open(SL_URLS.showreel, '_blank', 'noopener'); sfx.play('click'); })));
-    UIK.button(ctx, 'b2bRoi', x0 + sw2 + 4, y, sw2, sh2, Object.assign({ label: '🧲 ' + t('b2bRoi') }, b2bOpt(() => { window.open(SL_URLS.roi, '_blank', 'noopener'); sfx.play('click'); })));
-    UIK.button(ctx, 'b2bHub', x0 + (sw2 + 4) * 2, y, sw2, sh2, Object.assign({ label: '🌐 ' + t('b2bHub') }, b2bOpt(() => { window.open(SL_URLS.hub, '_blank', 'noopener'); sfx.play('click'); })));
+    UIK.button(ctx, 'b2bShowreel', x0, y, sw2, sh2, Object.assign({ label: '🎬 ' + t('b2bShowreel') }, b2bOpt(() => { slGo('b2b', 'showreel', SL_URLS.showreel); sfx.play('click'); })));
+    UIK.button(ctx, 'b2bRoi', x0 + sw2 + 4, y, sw2, sh2, Object.assign({ label: '🧲 ' + t('b2bRoi') }, b2bOpt(() => { slGo('b2b', 'roi', SL_URLS.roi); sfx.play('click'); })));
+    UIK.button(ctx, 'b2bHub', x0 + (sw2 + 4) * 2, y, sw2, sh2, Object.assign({ label: '🌐 ' + t('b2bHub') }, b2bOpt(() => { slGo('b2b', 'hub', SL_URLS.hub); sfx.play('click'); })));
     y += sh2 + 8;
   }
   if (y < box.y + box.h - 16) wrapText(ctx, t('b2bNote'), x0, y, iw, 9, 'rgba(150,168,205,.85)', 2, { weight: '600' });
@@ -5612,7 +5696,7 @@ function drawHubModal(){
   UIK.text(ctx, t('hubRegressTitle'), x0 + 42, y + 16, { size: isMobile ? 11.5 : 12.5, weight: '900', color: claimed ? '#c8fff0' : '#f1eaff', maxW: iw - 42 - (isMobile ? 66 : 84) });
   if (claimed) UIK.text(ctx, t('hubRegressDone'), x0 + iw - 8, y + 16, { size: 8.5, weight: '800', color: '#7dffb0', align: 'right', maxW: isMobile ? 64 : 82 });
   UIK.text(ctx, claimed ? t('hubRegressClaimedLine', { tier: crossTierName(state.cross.tier) }) : t('hubRegressSub'), x0 + 42, y + 33, { size: isMobile ? 8.5 : 9.5, weight: '600', color: claimed ? '#9fe8c8' : '#a8b8dc', maxW: iw - 50 });
-  UIK.button(ctx, 'hubRegressPortal', x0 + 8, y + 43, iw - 16, 34, { label: t('hubRegressBtn'), size: isMobile ? 10.5 : 11.5, weight: '900', fill: 'rgba(56,40,120,.96)', accent: '#c9b6ff', border: 'rgba(201,182,255,.75)', textColor: '#f6f0ff', padX: 6, radius: 8, onClick: () => { sfx.play('click'); try { window.open(REGRESS_URL, '_blank', 'noopener'); } catch (e) {} } });
+  UIK.button(ctx, 'hubRegressPortal', x0 + 8, y + 43, iw - 16, 34, { label: t('hubRegressBtn'), size: isMobile ? 10.5 : 11.5, weight: '900', fill: 'rgba(56,40,120,.96)', accent: '#c9b6ff', border: 'rgba(201,182,255,.75)', textColor: '#f6f0ff', padX: 6, radius: 8, onClick: () => { sfx.play('click'); slGo('hub', 'hoegwi', REGRESS_URL); } });
   // 포탈 버튼 주목 펄스 링
   const pulse = 0.5 + 0.5 * Math.sin(clock * 3.6);
   ctx.save(); ctx.globalAlpha = 0.2 + 0.45 * pulse; ctx.strokeStyle = '#e0d4ff'; ctx.lineWidth = 1.5;
@@ -6275,6 +6359,7 @@ function init(){
   sfx.setZone(curZone);
   bindInput();
   resizeAll();
+  (function(){ var fired = false; function once(){ if (fired) return; fired = true; try { if (window.__SLGA) window.__SLGA.track('play_start', { mode: 'idle', lang: lang, tab: activeTab }); } catch (e) {} try { window.removeEventListener('pointerdown', once, true); window.removeEventListener('keydown', once, true); window.removeEventListener('touchstart', once, true); } catch (e) {} } try { window.addEventListener('pointerdown', once, true); window.addEventListener('keydown', once, true); window.addEventListener('touchstart', once, true); } catch (e) {} })();
   setTab('market');
   requestAnimationFrame(frame);
   if (bootCross){
