@@ -173,6 +173,1440 @@ html.nl-badge #game{height:calc(100vh - 64px);height:calc(100dvh - 64px);}
   <label for="geoInfoChk" class="geo107g-close">✕ 닫기</label>
 </div>
 <noscript>이 게임은 JavaScript가 필요합니다.</noscript>
+<!-- P1-B drop-in: p1b_data.js + p1b_engine.js (전역 P1B_DATA / P1B) -->
+<script>
+/* ============================================================================
+ * p1b_data.js — 「메타버스 쌀먹 타이쿤」 P1-B 독립 모듈 · 데이터 (v1.0.0)
+ * ----------------------------------------------------------------------------
+ * · 제작 레시피 12종 (슬롯 3: 도구·부적·동료 / 세트 4종)
+ * · 도감 48종 (일반 19 · 희귀 12 · 영웅 12 · 전설 5) + 8칸마다 패시브(미세 누적)
+ * · 주간 협동 레이드 「황금 골렘」 (2시간 주기 5분 출현 · 로컬 페이스메이커 정직 표기
+ *   · 설날 1/23 스페셜 스킨 「복주머니 골렘」)
+ * · 스토리 1화 「첫 곡괭이와 수상한 속보」 (KR/EN/JP 컷신 4컷 + 선택지 2) + 일일 의뢰 3종
+ * · 쌀알 교환소 6종 (전부 게임 내 전용 — 현금 환전/양도/원화 표기 0)
+ *
+ * 설계 기준: work/ssalmeok_tycoon_v2_design_20270101/P1_FUN_AND_USER_REWARD_DESIGN.md §3.2~3.4 · §4.6
+ *            work/ssalmeok_tycoon_v2_design_20270101/P2_VS_PIELF_MASTER_BLUEPRINT.md §2.5-2 (황금 골렘)
+ * 적합 본체: work/ssalmeok_tycoon_v2_p1_ux_monetize_20270101/index.html (v2.4, 2027-01-01 14:27 스냅샷)
+ * 의존성 0 · DOM 0 · 외부 요청 0 · 비용 0원 · Node(CommonJS) + 브라우저(classic script) 겸용
+ *
+ * 슬롯 정합 수정 1건(설계서 표 ↔ 3슬롯 모순 해소, 수치 변경 0):
+ *   설계서 §3.3 표는 「속보 요원 = 속보 안테나(부적) + 트레이더의 수첩(부적)」,
+ *   「레이드 히어로 = 레이드 북(동료) + 전설의 삿갓(동료)」 로 같은 슬롯 2개를 요구해 3슬롯(도구 1·부적 1·동료 1)에서 성립하지 않았다.
+ *   → 트레이더의 수첩 = 동료, 레이드 북 = 부적으로 슬롯만 이동(효과·재료·수치 100% 동일). 4세트 모두 서로 다른 두 슬롯 쌍이 된다
+ *     (광산의 왕 도구+부적 · 속보 요원 부적+동료 · 농장의 지배자 도구+동료 · 레이드 히어로 부적+동료).
+ * ========================================================================== */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.P1B_DATA = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  function T(kr, en, jp) { return { kr: kr, en: en, jp: jp }; }
+  function deepFreeze(o) {
+    if (o && typeof o === 'object') { Object.keys(o).forEach(function (k) { deepFreeze(o[k]); }); try { Object.freeze(o); } catch (e) {} }
+    return o;
+  }
+
+  var META = {
+    id: 'ssalmeok-p1b',
+    version: '1.0.0',
+    schema: 1,
+    base: 'v2.4',
+    title: T('쌀먹 도감·제작·레이드', 'Codex · Craft · Raid', '図鑑・製作・レイド'),
+    saalName: T('쌀알', 'Ssalal', 'サラル'),
+    goldName: T('골드', 'Gold', 'ゴールド'),
+    zeroCash: true,
+    externalRequests: 0
+  };
+
+  var LANGS = ['kr', 'en', 'jp'];
+  var RARITIES = ['N', 'R', 'SR', 'SSR'];
+  var RARITY_NAME = {
+    N: T('일반', 'Common', '一般'),
+    R: T('희귀', 'Rare', 'レア'),
+    SR: T('영웅', 'Epic', '英雄'),
+    SSR: T('전설', 'Legendary', '伝説')
+  };
+
+  /* ------------------------------------------------------------------------
+   * 재료 6종 — ore·gem 은 기존 state.inv 재사용(src:'inv'), clip·straw·fur·shard 는 state.p1b.mats(src:'p1b')
+   * ---------------------------------------------------------------------- */
+  var MATS = [
+    { id: 'ore', src: 'inv', icon: 'ore', rarity: 'N', dailyCap: 0,
+      name: T('광석', 'Ore', '鉱石'),
+      desc: T('채굴 노드에서 나와요. 곡괭이·장비 제작의 기본 재료.', 'From mining nodes. The basic material for pickaxes and gear.', '採掘ノードから採れます。ツルハシ・装備製作の基本素材。') },
+    { id: 'gem', src: 'inv', icon: 'gem', rarity: 'N', dailyCap: 0,
+      name: T('보석', 'Gem', '宝石'),
+      desc: T('보석 노드와 보스에서 나와요. 상위 장비의 핵심 재료.', 'From gem nodes and bosses. The key material for advanced gear.', '宝石ノードやボスから。上位装備の要となる素材。') },
+    { id: 'clip', src: 'p1b', icon: 'note', rarity: 'N', dailyCap: 20,
+      name: T('뉴스 클리핑', 'News Clipping', 'ニュース切り抜き'),
+      desc: T('속보 배틀에서 얻어요(참여 1 · 적중 2 · 특종 4, 하루 20개까지). 속보·레이드 장비의 재료.', 'Earned in News Duels (1 for playing, 2 for a hit, 4 for a scoop; max 20 a day). Used for news and raid gear.', '速報バトルで入手（参加1・的中2・特種4、1日20個まで）。速報・レイド装備の素材。') },
+    { id: 'straw', src: 'p1b', icon: 'farm', rarity: 'N', dailyCap: 30,
+      name: T('짚단', 'Straw Bundle', 'わら束'),
+      desc: T('작물을 수확할 때 25% 확률로 나와요(하루 30개까지). 농장 장비의 재료.', 'Drops with a 25% chance when harvesting crops (max 30 a day). Used for farm gear.', '作物の収穫時に25%の確率で入手（1日30個まで）。農場装備の素材。') },
+    { id: 'fur', src: 'p1b', icon: 'heart', rarity: 'N', dailyCap: 6,
+      name: T('파이 털', 'Pi Fur', 'パイの毛'),
+      desc: T('파이를 쓰다듬으면 얻어요(1일 3회 × 2개). 파이 동료 장비의 재료.', 'From petting Pi (3 times a day × 2). Used for Pi companion gear.', 'パイをなでると入手（1日3回×2個）。パイの仲間装備の素材。') },
+    { id: 'shard', src: 'p1b', icon: 'sparkle', rarity: 'N', dailyCap: 10,
+      name: T('고대 파편', 'Ancient Shard', '古代のかけら'),
+      desc: T('보스 처치와 레이드 보상에서 나와요(하루 10개까지). 전설급 장비의 재료.', 'From bosses and raid rewards (max 10 a day). Used for legendary gear.', 'ボス討伐・レイド報酬で入手（1日10個まで）。伝説級装備の素材。') }
+  ];
+  var MAT_IDS = MATS.map(function (m) { return m.id; });
+  var MAT_BY_ID = {}; MATS.forEach(function (m) { MAT_BY_ID[m.id] = m; });
+
+  /* ------------------------------------------------------------------------
+   * 효과 12종 — 상한(cap)이 곧 "밸런스 붕괴 0" 불변식. 엔진 gearEffects/bonuses 가 항상 clamp.
+   *   kind: 'pct'(+) | 'pctNeg'(−, 작을수록 좋음) | 'pp'(%p) | 'flat'
+   * ---------------------------------------------------------------------- */
+  var EFFECT_META = {
+    pickDmg:       { kind: 'pct',    cap: 0.25,  icon: 'pick',    name: T('곡괭이 피해', 'Pickaxe damage', 'ツルハシのダメージ') },
+    newsScore:     { kind: 'pct',    cap: 0.40,  icon: 'chartUp', name: T('속보 점수', 'News Duel score', '速報スコア') },
+    scoopBonus:    { kind: 'pct',    cap: 0.25,  icon: 'star',    name: T('특종 보너스', 'Scoop bonus', '特種ボーナス') },
+    harvestTiming: { kind: 'pct',    cap: 0.10,  icon: 'clock',   name: T('수확 타이밍 보너스', 'Harvest timing bonus', '収穫タイミングボーナス') },
+    growTime:      { kind: 'pctNeg', cap: -0.30, icon: 'hourglass', name: T('작물 성장 시간', 'Crop growth time', '作物の成長時間') },
+    harvestYield:  { kind: 'pct',    cap: 0.16,  icon: 'farm',    name: T('수확량', 'Harvest yield', '収穫量') },
+    nodeGold:      { kind: 'pct',    cap: 0.18,  icon: 'coin',    name: T('노드 골드', 'Node gold', 'ノードゴールド') },
+    tradeFeePp:    { kind: 'pp',     cap: -1,    icon: 'market',  name: T('거래 수수료', 'Trade fee', '取引手数料') },
+    piFam:         { kind: 'pct',    cap: 0.15,  icon: 'heart',   name: T('파이 친숙도 획득', 'Pi affinity gain', 'パイなつき度の獲得') },
+    piDailyCap:    { kind: 'flat',   cap: 20,    icon: 'pi',      name: T('파이 일일 상한', 'Pi daily cap', 'パイの1日上限') },
+    raidDmg:       { kind: 'pct',    cap: 0.30,  icon: 'boss',    name: T('레이드 데미지', 'Raid damage', 'レイドダメージ') },
+    allGold:       { kind: 'pct',    cap: 0.05,  icon: 'money',   name: T('전체 골드', 'All gold', '全体ゴールド') }
+  };
+  var EFFECT_KEYS = Object.keys(EFFECT_META);
+
+  var SLOTS = ['tool', 'charm', 'buddy'];
+  var SLOT_NAME = {
+    tool:  T('도구', 'Tool', '道具'),
+    charm: T('부적', 'Charm', 'お守り'),
+    buddy: T('동료', 'Buddy', '仲間')
+  };
+
+  /* ------------------------------------------------------------------------
+   * 제작 레시피 12종 (슬롯별 4종) — needItem 이 있으면 그 장비를 재료로 소모(100% 확정 합성)
+   * ---------------------------------------------------------------------- */
+  var RECIPES = [
+    { id: 'pick_iron', slot: 'tool', set: 'mineking', rarity: 'N', icon: 'pick',
+      need: { ore: 10, straw: 3 }, needItem: null, effect: { pickDmg: 0.10 },
+      name: T('철곡괭이', 'Iron Pickaxe', '鉄のツルハシ'),
+      desc: T('곡괭이 피해 +10%', 'Pickaxe damage +10%', 'ツルハシのダメージ +10%') },
+    { id: 'pick_steel', slot: 'tool', set: 'mineking', rarity: 'R', icon: 'pick',
+      need: { ore: 30, gem: 2 }, needItem: 'pick_iron', effect: { pickDmg: 0.25 },
+      name: T('강철곡괭이', 'Steel Pickaxe', '鋼のツルハシ'),
+      desc: T('곡괭이 피해 +25%', 'Pickaxe damage +25%', 'ツルハシのダメージ +25%') },
+    { id: 'antenna_news', slot: 'charm', set: 'newsagent', rarity: 'N', icon: 'chartUp',
+      need: { clip: 8, ore: 5 }, needItem: null, effect: { newsScore: 0.15 },
+      name: T('속보 안테나', 'News Antenna', '速報アンテナ'),
+      desc: T('속보 점수 +15%', 'News Duel score +15%', '速報スコア +15%') },
+    { id: 'antenna_gold', slot: 'charm', set: 'newsagent', rarity: 'R', icon: 'chartUp',
+      need: { clip: 30, gem: 3 }, needItem: 'antenna_news', effect: { newsScore: 0.30, scoopBonus: 0.25 },
+      name: T('황금 안테나', 'Golden Antenna', '黄金アンテナ'),
+      desc: T('속보 점수 +30% · 특종 보너스 +25%', 'News Duel score +30% · scoop bonus +25%', '速報スコア +30%・特種ボーナス +25%') },
+    { id: 'hydro_kit', slot: 'tool', set: 'farmlord', rarity: 'N', icon: 'farm',
+      need: { straw: 8, ore: 5 }, needItem: null, effect: { growTime: -0.12 },
+      name: T('수경 재배 키트', 'Hydroponic Kit', '水耕栽培キット'),
+      desc: T('작물 성장 시간 -12%', 'Crop growth time -12%', '作物の成長時間 -12%') },
+    { id: 'auto_water', slot: 'tool', set: 'farmlord', rarity: 'R', icon: 'farm',
+      need: { gem: 2, straw: 20 }, needItem: 'hydro_kit', effect: { growTime: -0.20, harvestYield: 0.08 },
+      name: T('자동 급수기', 'Auto Waterer', '自動水やり機'),
+      desc: T('성장 시간 -20% · 수확량 +8%', 'Growth time -20% · harvest yield +8%', '成長時間 -20%・収穫量 +8%') },
+    { id: 'charm_luck', slot: 'charm', set: 'mineking', rarity: 'N', icon: 'clover',
+      need: { shard: 2, ore: 15 }, needItem: null, effect: { nodeGold: 0.08 },
+      name: T('광부의 행운 부적', "Miner's Lucky Charm", '鉱夫の幸運のお守り'),
+      desc: T('노드 골드 +8%', 'Node gold +8%', 'ノードゴールド +8%') },
+    { id: 'notebook_trader', slot: 'buddy', set: 'newsagent', rarity: 'N', icon: 'note',
+      need: { clip: 6, straw: 5, gem: 1 }, needItem: null, effect: { tradeFeePp: -1 },
+      name: T('트레이더의 수첩', "Trader's Notebook", 'トレーダーの手帳'),
+      desc: T('거래 수수료 -1%p (기존 하한 2%는 유지)', 'Trade fee -1%p (the existing 2% floor stays)', '取引手数料 -1%p（既存の下限2%は維持）') },
+    { id: 'pi_scarf', slot: 'buddy', set: 'farmlord', rarity: 'N', icon: 'heart',
+      need: { fur: 20 }, needItem: null, effect: { piFam: 0.15 },
+      name: T('파이 목도리', "Pi's Scarf", 'パイのマフラー'),
+      desc: T('파이 친숙도 획득 +15%', 'Pi affinity gain +15%', 'パイなつき度の獲得 +15%') },
+    { id: 'pi_snackbag', slot: 'buddy', set: 'farmlord', rarity: 'R', icon: 'gift',
+      need: { fur: 30, straw: 10 }, needItem: null, effect: { piDailyCap: 20 },
+      name: T('파이 간식 가방', "Pi's Snack Bag", 'パイのおやつ袋'),
+      desc: T('파이 일일 상한 +20', 'Pi daily cap +20', 'パイの1日上限 +20') },
+    { id: 'raid_book', slot: 'charm', set: 'raidhero', rarity: 'SR', icon: 'quest',
+      need: { shard: 5, clip: 5 }, needItem: null, effect: { raidDmg: 0.10 },
+      name: T('레이드 북', 'Raid Manual', 'レイド攻略本'),
+      desc: T('레이드 데미지 +10%', 'Raid damage +10%', 'レイドダメージ +10%') },
+    { id: 'hat_legend', slot: 'buddy', set: 'raidhero', rarity: 'SSR', icon: 'crown',
+      need: { shard: 15, gem: 10, clip: 20 }, needItem: null, effect: { allGold: 0.05, raidDmg: 0.05 },
+      name: T('전설의 삿갓', 'Legendary Bamboo Hat', '伝説の編み笠'),
+      desc: T('전체 골드 +5% · 레이드 데미지 +5%', 'All gold +5% · raid damage +5%', '全体ゴールド +5%・レイドダメージ +5%') }
+  ];
+  var RECIPE_IDS = RECIPES.map(function (r) { return r.id; });
+  var RECIPE_BY_ID = {}; RECIPES.forEach(function (r) { RECIPE_BY_ID[r.id] = r; });
+
+  /* ------------------------------------------------------------------------
+   * 세트 4종 — need: "any-of 그룹"의 배열. 모든 그룹에서 1개 이상 장착되면 발동.
+   *   슬롯 쌍: 광산의 왕(도구+부적) · 속보 요원(부적+동료) · 농장의 지배자(도구+동료) · 레이드 히어로(부적+동료)
+   * ---------------------------------------------------------------------- */
+  var SETS = [
+    { id: 'mineking', icon: 'pick', rarity: 'R',
+      name: T('광산의 왕', 'King of the Mine', '鉱山の王'),
+      need: [['pick_iron', 'pick_steel'], ['charm_luck']],
+      bonus: { nodeGold: 0.10 },
+      desc: T('노드 골드 +10%', 'Node gold +10%', 'ノードゴールド +10%') },
+    { id: 'newsagent', icon: 'chartUp', rarity: 'R',
+      name: T('속보 요원', 'News Agent', '速報エージェント'),
+      need: [['antenna_news', 'antenna_gold'], ['notebook_trader']],
+      bonus: { newsScore: 0.10, harvestTiming: 0.10 },
+      desc: T('속보 점수 +10% · 수확 타이밍 보너스 +10%', 'News Duel score +10% · harvest timing bonus +10%', '速報スコア +10%・収穫タイミングボーナス +10%') },
+    { id: 'farmlord', icon: 'farm', rarity: 'R',
+      name: T('농장의 지배자', 'Lord of the Farm', '農場の支配者'),
+      need: [['hydro_kit', 'auto_water'], ['pi_scarf', 'pi_snackbag']],
+      bonus: { growTime: -0.10, harvestYield: 0.08 },
+      desc: T('성장 시간 -10% · 수확량 +8%', 'Growth time -10% · harvest yield +8%', '成長時間 -10%・収穫量 +8%') },
+    { id: 'raidhero', icon: 'boss', rarity: 'SR',
+      name: T('레이드 히어로', 'Raid Hero', 'レイドヒーロー'),
+      need: [['raid_book'], ['hat_legend']],
+      bonus: { raidDmg: 0.15 },
+      desc: T('레이드 데미지 +15%', 'Raid damage +15%', 'レイドダメージ +15%') }
+  ];
+  var SET_IDS = SETS.map(function (s) { return s.id; });
+
+  /* ------------------------------------------------------------------------
+   * 도감 48종 — 8칸마다 패시브(미세 누적 · 상한 고정)
+   *   일반 19 · 희귀 12 · 영웅 12 · 전설 5
+   * ---------------------------------------------------------------------- */
+  var CODEX_TIERS = [
+    { need: 8,  key: 'allGold',      v: 0.02, icon: 'coin',    label: T('골드 +2%', 'Gold +2%', 'ゴールド +2%') },
+    { need: 16, key: 'harvestYield', v: 0.03, icon: 'farm',    label: T('수확량 +3%', 'Harvest +3%', '収穫量 +3%') },
+    { need: 24, key: 'critPp',       v: 1,    icon: 'crit',    label: T('크리 확률 +1%p', 'Crit chance +1%p', 'クリティカル率 +1%p') },
+    { need: 32, key: 'tradeFeePp',   v: -1,   icon: 'market',  label: T('거래 수수료 -1%p', 'Trade fee -1%p', '取引手数料 -1%p') },
+    { need: 40, key: 'newsScore',    v: 0.05, icon: 'chartUp', label: T('속보 점수 +5%', 'News Duel score +5%', '速報スコア +5%') },
+    { need: 48, key: 'title',        v: 0,    icon: 'crown',   label: T('칭호 「쌀먹 도감왕」', 'Title "Ssalmeok Codex King"', '称号「サラル図鑑王」') }
+  ];
+  var CODEX_CAPS = { allGold: 0.02, harvestYield: 0.03, critPp: 1, tradeFeePp: -1, newsScore: 0.05 };
+  var CODEX_RARITY_TOTALS = { N: 19, R: 12, SR: 12, SSR: 5 };
+  var CODEX_TOTAL = 48;
+
+  var CODEX = [];
+  /* 장비 12 (레시피에서 파생) */
+  RECIPES.forEach(function (r) {
+    CODEX.push({ id: 'gear_' + r.id, cat: 'gear', rarity: r.rarity, icon: r.icon, ref: r.id, chapter: 'ch1',
+      name: r.name, desc: r.desc });
+  });
+  /* 재료 6 (재료에서 파생) */
+  MATS.forEach(function (m) {
+    CODEX.push({ id: 'mat_' + m.id, cat: 'mat', rarity: 'N', icon: m.icon, ref: m.id, chapter: 'ch1',
+      name: m.name, desc: m.desc });
+  });
+  /* 유물 10 */
+  var RELICS = [
+    { id: 'relic_goldvein',  rarity: 'R',   icon: 'ore',     name: T('황금 광맥 조각', 'Golden Vein Shard', '黄金鉱脈のかけら'),
+      desc: T('황금 골렘이 삼킨 광맥에서 떨어진 조각. 만지면 미세하게 따뜻하다.', 'A shard from the vein the Golden Golem swallowed. Faintly warm to the touch.', '黄金ゴーレムが呑み込んだ鉱脈から落ちたかけら。触れるとほんのり温かい。') },
+    { id: 'relic_drill',     rarity: 'SR',  icon: 'upgrade', name: T('고대 드릴', 'Ancient Drill', '古代のドリル'),
+      desc: T('누가 만들었는지 아무도 모르는 드릴. 아직도 돌아간다.', 'Nobody knows who built this drill. It still spins.', '誰が作ったか誰も知らないドリル。今も回る。') },
+    { id: 'relic_sunshower', rarity: 'SR',  icon: 'sparkle', name: T('여우비 수정', 'Sunshower Crystal', '狐の嫁入り結晶'),
+      desc: T('비 오는 날 햇빛을 머금고 자란 수정. 광산 위에 무지개가 뜬다.', 'A crystal that grew in sunlight on a rainy day. It casts a rainbow over the mine.', '雨の日に陽を受けて育った結晶。鉱山の上に虹をかける。') },
+    { id: 'relic_moonear',   rarity: 'R',   icon: 'farm',    name: T('달빛 이삭', 'Moonlight Ear', '月光の穂'),
+      desc: T('밤에만 빛나는 이삭. 수확량이 조금 늘어난 기분이 든다.', 'An ear of grain that only glows at night. Harvests feel a little bigger.', '夜だけ光る穂。収穫量が少し増えた気がする。') },
+    { id: 'relic_ledger',    rarity: 'N',   icon: 'note',    name: T('거래 대장 1권', 'Ledger, Vol. 1', '取引帳 第1巻'),
+      desc: T('첫 거래의 수수료까지 꼼꼼히 적힌 낡은 장부.', 'An old ledger that records even the fee of your very first trade.', '最初の取引の手数料まで几帳面に記された古い帳簿。') },
+    { id: 'relic_fluff',     rarity: 'N',   icon: 'heart',   name: T('파이의 털뭉치', 'Ball of Pi Fluff', 'パイの毛玉'),
+      desc: T('파이가 하루에 빠뜨린 털을 모은 것. 생각보다 푹신하다.', 'A ball of fur Pi sheds in a day. Softer than you would expect.', 'パイが1日に抜いた毛を集めたもの。思ったよりふわふわ。') },
+    { id: 'relic_whaletooth', rarity: 'SR', icon: 'boss',    name: T('고래 이빨', 'Whale Tooth', 'クジラの歯'),
+      desc: T('거래소에 가끔 나타난다는 메가 고래의 이빨. 아직도 시세 냄새가 난다.', 'A tooth from the mega whale said to surface at the exchange. It still smells of market prices.', '取引所にときどき現れるというメガクジラの歯。今も相場の匂いがする。') },
+    { id: 'relic_luckypouch', rarity: 'SSR', icon: 'gift',   name: T('설날 복주머니', 'Lunar New Year Lucky Pouch', '旧正月の福袋'),
+      desc: T('복주머니 골렘에게서 떨어진 한정 유물. 설날 이벤트 기간에만 빛난다.', 'A limited relic dropped by the Fortune Pouch Golem. It glows only during the Seollal event.', '福袋ゴーレムから落ちた限定の遺物。旧正月イベント期間だけ光る。') },
+    { id: 'relic_watch',     rarity: 'R',   icon: 'clock',   name: T('깨진 손목시계', 'Broken Wristwatch', '壊れた腕時計'),
+      desc: T('새벽 5시에 멈춘 시계. 그날 이후로 광산에 출근하게 됐다.', 'A watch stopped at 5 a.m. You have been clocking in at the mine ever since.', '朝5時で止まった時計。あの日から鉱山に通うようになった。') },
+    { id: 'relic_badge',     rarity: 'SSR', icon: 'star',    name: T('컨퍼런스 배지', 'Conference Badge', 'カンファレンスのバッジ'),
+      desc: T('「메타버스 광업 박람회」 참가증. 이름 칸에는 쌀먹이라고 적혀 있다.', 'A pass to the Metaverse Mining Expo. The name field simply reads "Ssalmeok".', '「メタバース鉱業博覧会」の参加証。名前欄には「サラル」とある。') }
+  ];
+  RELICS.forEach(function (r) {
+    CODEX.push({ id: r.id, cat: 'relic', rarity: r.rarity, icon: r.icon, chapter: 'ch1', name: r.name, desc: r.desc });
+  });
+  /* 속보 헤드라인 8 (기존 P1-A NEWS_DECK 키와 1:1 — 특종이 나면 열림) */
+  var HEADLINES = [
+    { id: 'hl_ndH3',  ref: 'ndH3',  rarity: 'N',  name: T('대형 거래소 상장 확정', 'Major Exchange Listing Confirmed', '大手取引所への上場確定'), dir: 'up' },
+    { id: 'hl_ndH5',  ref: 'ndH5',  rarity: 'N',  name: T('고래 지갑, 1만 개 매집 포착', 'Whale Wallet Spotted Accumulating 10,000', 'クジラの財布が1万個を買い集め'), dir: 'up' },
+    { id: 'hl_ndH8',  ref: 'ndH8',  rarity: 'R',  name: T('재고 창고 텅 비었다', 'Warehouses Run Dry', '倉庫が空っぽに'), dir: 'up' },
+    { id: 'hl_ndH12', ref: 'ndH12', rarity: 'SR', name: T('채굴기 고장… 채굴량 반토막', 'Mining Rigs Break Down… Output Halved', '採掘機の故障…採掘量が半減'), dir: 'up' },
+    { id: 'hl_ndH15', ref: 'ndH15', rarity: 'N',  name: T('대형 거래소 해킹… 거래 5분 정지', 'Major Exchange Hacked… Trading Frozen 5 Min', '大手取引所がハッキング…取引5分停止'), dir: 'down' },
+    { id: 'hl_ndH19', ref: 'ndH19', rarity: 'R',  name: T('명절 연휴 앞두고 차익 실현 러시', 'Profit-Taking Rush Before the Holiday', '連休前の利益確定ラッシュ'), dir: 'down' },
+    { id: 'hl_ndH21', ref: 'ndH21', rarity: 'R',  name: T('채굴 난이도 절반… 공급 폭탄', 'Mining Difficulty Halved… Supply Flood', '採掘難易度が半分に…供給爆弾'), dir: 'down' },
+    { id: 'hl_ndH24', ref: 'ndH24', rarity: 'SR', name: T('전 홀더 2배 에어드랍 확정', 'Double Airdrop for All Holders Confirmed', '全ホルダーに2倍エアドロップ確定'), dir: 'down' }
+  ];
+  HEADLINES.forEach(function (h) {
+    CODEX.push({ id: h.id, cat: 'headline', rarity: h.rarity, icon: 'chartUp', ref: h.ref, chapter: 'ch1', name: h.name,
+      desc: T('속보 배틀에서 이 헤드라인으로 특종을 내면 열려요.', 'Unlocked by landing a scoop on this headline in a News Duel.', '速報バトルでこのヘッドラインの特種を取ると解放。') });
+  });
+  /* 스토리 6 (1화 × 2선택 + 2·3화 예고) */
+  var STORY_CODEX = [
+    { id: 'story_ep1_a', rarity: 'N',  chapter: 'ch1', name: T('1화 · 일단 캔다', 'Ep.1 · Dig First', '第1話・とりあえず掘る'),
+      desc: T('첫 곡괭이와 수상한 속보 — 곡괭이를 먼저 든 선택.', 'The First Pickaxe and a Suspicious Headline — you chose the pickaxe first.', '最初のツルハシと怪しい速報 — まずツルハシを握った選択。'), icon: 'pick' },
+    { id: 'story_ep1_b', rarity: 'N',  chapter: 'ch1', name: T('1화 · 속보를 따라 매매', 'Ep.1 · Trade on the Headline', '第1話・速報に乗って売買'),
+      desc: T('첫 곡괭이와 수상한 속보 — 속보를 믿고 움직인 선택.', 'The First Pickaxe and a Suspicious Headline — you trusted the headline.', '最初のツルハシと怪しい速報 — 速報を信じて動いた選択。'), icon: 'chartUp' },
+    { id: 'story_ep2_a', rarity: 'R',  chapter: 'ch2', future: true, name: T('2화 · 따라 산다', 'Ep.2 · Follow the Whale', '第2話・追随して買う'),
+      desc: T('2화 「고래를 만나다」 공개 후 열려요.', 'Opens when Episode 2 "Meeting the Whale" arrives.', '第2話「クジラと出会う」公開後に解放。'), icon: 'boss' },
+    { id: 'story_ep2_b', rarity: 'R',  chapter: 'ch2', future: true, name: T('2화 · 역으로 간다', 'Ep.2 · Go Against the Whale', '第2話・逆張りする'),
+      desc: T('2화 「고래를 만나다」 공개 후 열려요.', 'Opens when Episode 2 "Meeting the Whale" arrives.', '第2話「クジラと出会う」公開後に解放。'), icon: 'boss' },
+    { id: 'story_ep3_a', rarity: 'SR', chapter: 'ch3', future: true, name: T('3화 · 사료를 준다', 'Ep.3 · Serve Plain Feed', '第3話・普通のエサをあげる'),
+      desc: T('3화 「파이의 계약」 공개 후 열려요.', 'Opens when Episode 3 "Pi\'s Contract" arrives.', '第3話「パイの契約」公開後に解放。'), icon: 'heart' },
+    { id: 'story_ep3_b', rarity: 'SR', chapter: 'ch3', future: true, name: T('3화 · 고급 간식을 준다', 'Ep.3 · Serve a Fancy Snack', '第3話・高級おやつをあげる'),
+      desc: T('3화 「파이의 계약」 공개 후 열려요.', 'Opens when Episode 3 "Pi\'s Contract" arrives.', '第3話「パイの契約」公開後に解放。'), icon: 'gift' }
+  ];
+  STORY_CODEX.forEach(function (s) {
+    CODEX.push({ id: s.id, cat: 'story', rarity: s.rarity, icon: s.icon, chapter: s.chapter, future: !!s.future, name: s.name, desc: s.desc });
+  });
+  /* 히든 6 */
+  var HIDDEN = [
+    { id: 'hid_streak5',   rarity: 'SR',  icon: 'fire',    name: T('첫 연승 불꽃', 'First Streak Spark', '初連勝の火種'),
+      desc: T('속보 배틀 5연승 달성.', 'Reach a 5-win streak in News Duels.', '速報バトルで5連勝を達成。') },
+    { id: 'hid_streak10',  rarity: 'SSR', icon: 'crown',   name: T('속보의 신', 'Deity of Breaking News', '速報の神'),
+      desc: T('속보 배틀 10연승 달성.', 'Reach a 10-win streak in News Duels.', '速報バトルで10連勝を達成。') },
+    { id: 'hid_raid100',   rarity: 'SR',  icon: 'boss',    name: T('황금 골렘 사냥꾼', 'Golden Golem Slayer', '黄金ゴーレムの狩人'),
+      desc: T('주간 협동 레이드에서 황금 골렘을 100%까지 함께 격파.', 'Bring the weekly Golden Golem raid to 100% together.', '週間協力レイドで黄金ゴーレムを100%まで共に撃破。') },
+    { id: 'hid_craft12',   rarity: 'SSR', icon: 'upgrade', name: T('장인의 작업대', "Artisan's Workbench", '職人の作業台'),
+      desc: T('제작 장비 12종을 모두 한 번 이상 손에 넣기.', 'Obtain every one of the 12 craftable gear pieces at least once.', '製作装備12種をすべて一度は手に入れる。') },
+    { id: 'hid_story1',    rarity: 'SR',  icon: 'note',    name: T('쌀먹 라이프 개막', 'Ssalmeok Life Begins', 'サラルライフ開幕'),
+      desc: T('스토리 1화 「첫 곡괭이와 수상한 속보」 완독.', 'Finish Episode 1 "The First Pickaxe and a Suspicious Headline".', 'ストーリー第1話「最初のツルハシと怪しい速報」を読了。') },
+    { id: 'hid_raid100k',  rarity: 'SR',  icon: 'sparkle', name: T('천만의 1퍼센트', 'One Percent of Ten Million', '一千万の1パーセント'),
+      desc: T('주간 레이드에서 한 주 개인 기여 10만 달성.', 'Reach 100,000 personal contribution in a single week of the raid.', '週間レイドで1週の個人貢献10万を達成。') }
+  ];
+  HIDDEN.forEach(function (h) {
+    CODEX.push({ id: h.id, cat: 'hidden', rarity: h.rarity, icon: h.icon, chapter: 'ch1', name: h.name, desc: h.desc });
+  });
+  var CODEX_IDS = CODEX.map(function (c) { return c.id; });
+  var CODEX_BY_ID = {}; CODEX.forEach(function (c) { CODEX_BY_ID[c.id] = c; });
+
+  /* ------------------------------------------------------------------------
+   * 주간 협동 레이드 「황금 골렘」
+   *   · 주간(월 00:00 KST 리셋) 글로벌 HP 10,000,000
+   *   · 2시간마다(UTC 짝수 시 = KST 홀수 시 정각) 5분 출현 · 출현 1회당 최대 5번 타격 · 타격 간 60초 쿨
+   *   · 전 세계 누적은 로컬 페이스메이커(추정) — 정직 표기 문자열 상시 노출
+   *   · 설날 이벤트 2027-01-23~02-09 KST: 스킨 「복주머니 골렘」 · 격파 배지 「설날 한정 · 복주머니 사냥꾼」
+   * ---------------------------------------------------------------------- */
+  var RAID = {
+    id: 'golden_golem',
+    icon: 'boss',
+    rarity: 'SSR',
+    name: T('황금 골렘', 'Golden Golem', '黄金ゴーレム'),
+    tagline: T('매주 월요일 00:00(KST) 리셋 · 2시간마다 5분 출현', 'Resets Mon 00:00 KST · appears 5 minutes every 2 hours', '毎週月曜0時(KST)リセット・2時間ごとに5分間出現'),
+    hpWeekly: 10000000,
+    windowPeriodMs: 7200000,
+    windowLenMs: 300000,
+    assaultCooldownMs: 60000,
+    maxAssaultsPerWindow: 5,
+    windowsPerWeek: 84,
+    baseHitDmg: 2200,
+    maxHitDmg: 20000,
+    lastRush: { fromPct: 0.90, mult: 2.0 },   /* 진행도 90% = 골렘 HP 10% 아래 → 전원 데미지 ×2 */
+    phases: [
+      { id: 1, key: 'armor', fromPct: 0.00, toPct: 0.34, mult: 1.0,
+        name: T('1페이즈 · 보석 갑옷', 'Phase 1 · Gem Armor', '第1フェーズ・宝石の鎧'),
+        tip: T('보석 1개를 바치면 10분간 내 데미지 ×2 (안 내도 손해 없음)', 'Offer 1 gem for ×2 damage for 10 minutes (no penalty for skipping)', '宝石を1個捧げると10分間ダメージ×2（捧げなくても損はなし）') },
+      { id: 2, key: 'news', fromPct: 0.34, toPct: 0.67, mult: 1.0,
+        name: T('2페이즈 · 속보 폭주', 'Phase 2 · News Frenzy', '第2フェーズ・速報ラッシュ'),
+        tip: T('속보 배틀 적중 시 이번 페이즈 데미지 ×3', 'News Duel hits deal ×3 damage during this phase', '速報バトルの的中でこのフェーズのダメージ×3') },
+      { id: 3, key: 'rush', fromPct: 0.67, toPct: 1.00, mult: 1.0,
+        name: T('3페이즈 · 라스트 러시', 'Phase 3 · Last Rush', '第3フェーズ・ラストラッシュ'),
+        tip: T('골렘 HP 10% 아래(진행도 90%↑)에서는 전원 데미지 ×2', 'At 90%+ progress (below 10% HP), everyone deals ×2 damage', 'HP10%以下（進捗90%以上）では全員のダメージ×2') }
+    ],
+    personalMilestones: [
+      { id: 'p5k',   at: 5000,   saal: 40 },
+      { id: 'p20k',  at: 20000,  saal: 80 },
+      { id: 'p50k',  at: 50000,  saal: 120 },
+      { id: 'p100k', at: 100000, saal: 200 }
+    ],
+    globalMilestones: [
+      { id: 'g25',  pct: 25,  saal: 15 },
+      { id: 'g50',  pct: 50,  saal: 25 },
+      { id: 'g75',  pct: 75,  saal: 40 },
+      { id: 'g100', pct: 100, saal: 60, badge: 'raid_hunter' }
+    ],
+    pacemaker: {
+      /* 주간 페이스메이커 총량 = HP × (0.990 ~ 0.995) — 주마다 시드로 결정, 같은 주 → 같은 곡선(재현 100%) */
+      totalMin: 0.990,
+      totalMax: 0.995,
+      curvePow: 0.92,
+      label: T('로컬 페이스메이커(추정) — 실제 전 세계 집계가 아니라 이 기기에서 계산한 추정 곡선이에요',
+               'Local pacemaker (estimate) — a curve computed on this device, not a live worldwide tally',
+               'ローカルペースメーカー（推定）— 実際の全世界集計ではなく、この端末で計算した推定曲線です'),
+      short: T('페이스메이커(추정)', 'Pacemaker (est.)', 'ペースメーカー（推定）')
+    },
+    seolEvent: {
+      id: 'seol2027',
+      startKst: '2027-01-23',
+      endKst: '2027-02-09',
+      startAt: 1800630000000,  /* 2027-01-23 00:00:00 KST = 2027-01-22 15:00:00 UTC */
+      endAt:   1802185200000,  /* 2027-02-10 00:00:00 KST = 2027-02-09 15:00:00 UTC (미포함) */
+      skin: {
+        id: 'pouch_golem',
+        name: T('복주머니 골렘', 'Fortune Pouch Golem', '福袋ゴーレム'),
+        desc: T('설날 이벤트 기간에만 황금 골렘이 복주머니를 이고 나와요. (능력치 변화 0 · 스킨)', 'Only during the Seollal event does the Golden Golem carry a lucky pouch. (Cosmetic only, no stat change)', '旧正月イベント期間だけ黄金ゴーレムが福袋を背負って登場。（見た目のみ・能力変化なし）')
+      },
+      badge: {
+        id: 'seol_hunter',
+        icon: 'gift',
+        name: T('설날 한정 · 복주머니 사냥꾼', 'Seollal Limited · Pouch Hunter', '旧正月限定・福袋ハンター')
+      }
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 스토리 1화 「첫 곡괭이와 수상한 속보」 — 컷신 4컷 + 선택지 2 (KR/EN/JP)
+   * ---------------------------------------------------------------------- */
+  var STORY = {
+    chapters: [
+      {
+        id: 'ch1', ep: 1,
+        title: T('첫 곡괭이와 수상한 속보', 'The First Pickaxe and a Suspicious Headline', '最初のツルハシと怪しい速報'),
+        tagline: T('60~90초 컷신 · 선택 1회', '60–90s cutscene · one choice', '60〜90秒カットシーン・選択1回'),
+        cuts: [
+          { id: 'c1', icon: 'pick',
+            text: T('새벽 5시, 메타버스 광산 입구. 손에 쥔 건 녹슨 곡괭이 한 자루뿐.',
+                    '5 a.m. at the gate of the Metaverse Mine. All you hold is one rusty pickaxe.',
+                    '朝5時、メタバース鉱山の入り口。手にあるのは錆びたツルハシ一本だけ。') },
+          { id: 'c2', icon: 'pi',
+            text: T('파이: "야옹! 주인님, 오늘은 뭘 캐서 쌀먹할 거예요?"',
+                    'Pi: "Meow! Boss, what are we digging up for a living today?"',
+                    'パイ：「ニャー！ご主人様、今日は何を掘って稼ぐんですか？」') },
+          { id: 'c3', icon: 'chartUp',
+            text: T('속보 — 「림코인 대형 거래소 상장 확정!」 광석과 보석 시세가 요동치기 시작했다.',
+                    'BREAKING — "Rimcoin listed on a major exchange!" Ore and gem prices start to swing.',
+                    '速報 — 「リムコイン、大手取引所への上場確定！」鉱石と宝石の相場が揺れ始めた。') },
+          { id: 'c4', icon: 'boss',
+            text: T('고블린 상인: "흥, 속보만 쫓아다니면 뼈도 못 추려. 지금 당장 곡괭이를 들어야지!"',
+                    'Goblin Trader: "Hmph. Chase headlines all day and you will starve. Pick up that pickaxe, now!"',
+                    'ゴブリン商人：「フン、速報ばかり追いかけてたら飯は食えないよ。今すぐツルハシを握りな！」') }
+        ],
+        prompt: T('어떻게 할까?', 'What do you do?', 'どうする？'),
+        choices: [
+          { id: 'a', icon: 'pick', codex: 'story_ep1_a',
+            label: T('일단 캔다 (골드 +50)', 'Dig first (Gold +50)', 'とりあえず掘る（ゴールド +50）'),
+            reward: { gold: 50 },
+            outcome: T('묵묵히 곡괭이를 휘둘렀더니 광석 더미가 쏟아졌다. 파이가 신나게 꼬리를 흔든다. "이거… 쌀먹 되는데요?"',
+                       'You swing the pickaxe in silence and a pile of ore tumbles out. Pi wags its tail in delight. "Hey… this actually pays?"',
+                       '黙々とツルハシを振るうと鉱石の山が崩れ出た。パイが嬉しそうに尻尾を振る。「これ…稼げますね？」') },
+          { id: 'b', icon: 'chartUp', codex: 'story_ep1_b',
+            label: T('속보를 따라 매매한다 (파이 친숙도 +10)', 'Trade on the headline (Pi affinity +10)', '速報に乗って売買する（パイなつき度 +10）'),
+            reward: { piFam: 10 },
+            outcome: T('속보대로 움직였더니 짤짤이 수익! 파이가 넋을 놨다. "주인님, 혹시… 고수?"',
+                       'You follow the headline and pocket a quick profit! Pi is stunned. "Boss… are you a pro?"',
+                       '速報どおりに動くとちょっとした利益！パイは呆然。「ご主人様、もしかして…玄人？」') }
+        ],
+        reward: { saal: 20 },
+        hiddenCodex: 'hid_story1',
+        next: T('다음 화 예고 — 「고래를 만나다」', 'Next episode — "Meeting the Whale"', '次回予告 — 「クジラと出会う」')
+      }
+    ]
+  };
+
+  /* ------------------------------------------------------------------------
+   * 일일 의뢰 3종
+   * ---------------------------------------------------------------------- */
+  var ERRANDS = [
+    { id: 'er_pi', icon: 'pi', npc: T('파이', 'Pi', 'パイ'), need: 3,
+      task: T('파이 쓰다듬기 3회', 'Pet Pi 3 times', 'パイを3回なでる'), reward: { fur: 2 } },
+    { id: 'er_merchant', icon: 'boss', npc: T('고블린 상인', 'Goblin Trader', 'ゴブリン商人'), need: 5,
+      task: T('작물 5개 납품', 'Deliver 5 crops', '作物を5個納品'), reward: { saal: 15, clip: 2 } },
+    { id: 'er_reporter', icon: 'chartUp', npc: T('속보 기자', 'News Reporter', '速報記者'), need: 2,
+      task: T('속보 배틀 2회 참여', 'Play 2 News Duels', '速報バトルに2回参加'), reward: { saal: 15 } }
+  ];
+  var ERRAND_IDS = ERRANDS.map(function (e) { return e.id; });
+
+  /* ------------------------------------------------------------------------
+   * 쌀알 교환소 6종 — 전부 게임 내 전용(능력치·장비 판매 0 · 현금 환전 0 · 양도 0 · 환급 0)
+   * ---------------------------------------------------------------------- */
+  var EXCHANGE = [
+    { id: 'boost_news', icon: 'chartUp', rarity: 'N', cost: 400, limit: { kind: 'daily', n: 2 },
+      forCash: false, transferable: false, refundable: false,
+      name: T('속보 부스트 (골드 ×2 · 15분)', 'News Boost (Gold ×2 · 15 min)', '速報ブースト（ゴールド×2・15分）'),
+      desc: T('15분 동안 골드 획득 2배. 게임 안에서만 쓰는 편의 아이템이에요.', 'Gold gain ×2 for 15 minutes. A convenience item used only inside the game.', '15分間ゴールド獲得2倍。ゲーム内だけで使う便利アイテムです。'),
+      effect: { kind: 'boost_news', ms: 900000, mult: 2 } },
+    { id: 'gacha_ticket', icon: 'gacha', rarity: 'N', cost: 300, limit: { kind: 'daily', n: 1 },
+      forCash: false, transferable: false, refundable: false,
+      name: T('가상 골드 뽑기 1회 티켓', 'Virtual Gold Gacha Ticket ×1', '仮想ゴールドガチャ券×1'),
+      desc: T('가상 골드 뽑기를 1회 무료로 돌릴 수 있어요. 뽑기에는 가상 골드만 쓰여요.', 'Gives one free spin of the virtual-gold gacha. The gacha only uses virtual gold.', '仮想ゴールドガチャを1回無料で回せます。ガチャは仮想ゴールドのみ使用。'),
+      effect: { kind: 'coupon_freeGacha', n: 1 } },
+    { id: 'badge_profile', icon: 'star', rarity: 'R', cost: 600, limit: { kind: 'once' },
+      forCash: false, transferable: false, refundable: false,
+      name: T('프로필 배지 「쌀먹 새싹」', 'Profile Badge "Ssalmeok Sprout"', 'プロフィールバッジ「サラルの芽」'),
+      desc: T('프로필에 표시되는 영구 배지. 능력치 효과는 없어요.', 'A permanent badge shown on your profile. No stat effect.', 'プロフィールに表示される永久バッジ。能力効果はありません。'),
+      effect: { kind: 'cosmetic', slot: 'badge', id: 'badge_sprout' } },
+    { id: 'title_ssal', icon: 'crown', rarity: 'R', cost: 1200, limit: { kind: 'once' },
+      forCash: false, transferable: false, refundable: false,
+      name: T('칭호 「쌀먹 장인」', 'Title "Ssalmeok Artisan"', '称号「サラル職人」'),
+      desc: T('영구 칭호. 능력치 효과는 없어요.', 'A permanent title. No stat effect.', '永久称号。能力効果はありません。'),
+      effect: { kind: 'cosmetic', slot: 'title', id: 'title_artisan' } },
+    { id: 'theme_goldvein', icon: 'palette', rarity: 'SR', cost: 2500, limit: { kind: 'once' },
+      forCash: false, transferable: false, refundable: false,
+      name: T('성장 카드 테마 「황금 광맥」', 'Growth Card Theme "Golden Vein"', '成長カードテーマ「黄金鉱脈」'),
+      desc: T('공유 카드·성장 카드 배경 테마 (영구 · 능력치 0).', 'A background theme for share and growth cards (permanent, no stats).', '共有カード・成長カードの背景テーマ（永久・能力なし）。'),
+      effect: { kind: 'cosmetic', slot: 'cardTheme', id: 'theme_goldvein' } },
+    { id: 'costume_miner_pi', icon: 'pi', rarity: 'SR', cost: 4000, limit: { kind: 'once' },
+      forCash: false, transferable: false, refundable: false,
+      name: T('파이 코스튬 「광부 파이」', 'Pi Costume "Miner Pi"', 'パイコスチューム「鉱夫パイ」'),
+      desc: T('파이에게 입히는 영구 코스튬. 능력치 효과는 없어요.', 'A permanent costume for Pi. No stat effect.', 'パイに着せる永久コスチューム。能力効果はありません。'),
+      effect: { kind: 'cosmetic', slot: 'piCostume', id: 'costume_miner_pi' } }
+  ];
+  var EXCHANGE_IDS = EXCHANGE.map(function (e) { return e.id; });
+  var EXCHANGE_BY_ID = {}; EXCHANGE.forEach(function (e) { EXCHANGE_BY_ID[e.id] = e; });
+  var COSMETIC_SLOTS = ['badge', 'title', 'cardTheme', 'piCostume'];
+
+  /* ------------------------------------------------------------------------
+   * 공지·법적 문구 (3언어)
+   * ---------------------------------------------------------------------- */
+  var NOTICES = {
+    noCash: T('쌀알은 게임 안에서만 쓰고 현금으로 바꿀 수 없어요. 다른 사람에게 넘길 수도 없어요.',
+              'Ssalal is for in-game use only. It cannot be exchanged for cash or transferred to others.',
+              'サラルはゲーム内でしか使えず、現金に交換することも他人に譲ることもできません。'),
+    exchangeTitle: T('쌀알 교환소', 'Ssalal Exchange', 'サラル交換所'),
+    exchangeSub: T('게임 안에서만 쓰는 아이템 6종 · 능력치·장비는 팔지 않아요',
+                   '6 in-game-only items · stats and gear are never sold',
+                   'ゲーム内専用アイテム6種・能力値や装備は販売しません'),
+    raidHonest: T('이 화면의 전 세계 진행도는 이 기기에서 계산한 추정치예요. 서버 없이 무료로 돌아가는 게임이라 실제 전 세계 집계가 아니에요.',
+                  'The worldwide progress shown here is an estimate computed on this device. This is a serverless, free-to-run game, so it is not a live global tally.',
+                  'この画面の全世界進捗はこの端末で計算した推定値です。サーバーなし・無料で動くゲームのため、実際の全世界集計ではありません。'),
+    craftNote: T('재료는 채굴·농장·속보 배틀·보스·레이드에서만 나와요. 돈을 내고 사는 길은 없어요.',
+                'Materials come only from mining, farming, News Duels, bosses and raids. There is no way to buy them.',
+                '素材は採掘・農場・速報バトル・ボス・レイドからのみ入手できます。お金で買う道はありません。'),
+    storyNote: T('선택은 다음 화 대사에 반영되고, 건너뛰어도 보상은 그대로 받아요.',
+                'Your choice carries into the next episode, and skipping still grants the reward.',
+                '選択は次回の台詞に反映され、スキップしても報酬はそのままもらえます。')
+  };
+
+  /* ------------------------------------------------------------------------
+   * UI 라벨 i18n (KR/EN/JP 키 100% 대칭 — 테스트가 검사)
+   * ---------------------------------------------------------------------- */
+  var I18N = {
+    kr: {
+      p1bTitle: '쌀먹 도감·제작·레이드', p1bSub: '제작 12 · 도감 48 · 황금 골렘 · 스토리 1화',
+      p1bTabCraft: '제작', p1bTabCodex: '도감', p1bTabRaid: '레이드', p1bTabStory: '스토리', p1bTabEx: '교환소',
+      p1bOpen: '열기', p1bClose: '닫기',
+      p1bCraftBtn: '제작', p1bCrafted: '제작 완료', p1bEquip: '장착', p1bEquipped: '장착 중', p1bNotBuilt: '아직 없음',
+      p1bNeed: '재료', p1bLack: '부족: {n}', p1bNeedItem: '재료 장비: {n}', p1bOwnedTag: '보유',
+      p1bSlot: '슬롯', p1bSetsTitle: '세트 효과', p1bSetOn: '발동', p1bSetOff: '미발동',
+      p1bCodexTitle: '쌀먹 도감', p1bCodexCount: '{n} / {t}', p1bCodexNext: '다음 보상까지 {n}칸', p1bCodexMax: '도감 완성!',
+      p1bCodexPassive: '도감 패시브', p1bLocked: '아직 잠김', p1bFuture: '다음 화 공개',
+      p1bRaidPersonal: '내 기여', p1bRaidGlobal: '전 세계(추정)', p1bRaidWeek: '이번 주 {w}',
+      p1bRaidHit: '출전해 때린다', p1bRaidHitPreview: '타격 피해 {n}',
+      p1bRaidClosed: '골렘은 2시간마다 5분만 출현해요 · 다음 출현 {t}',
+      p1bRaidCooldown: '재출전까지 {s}초', p1bRaidWindowLimit: '이번 출현 5회 모두 타격했어요',
+      p1bRaidBossDown: '이번 주 황금 골렘 격파!', p1bRaidNext: '다음 출현 {t}', p1bRaidSpawn: '황금 골렘 출현! 5분 안에 타격하세요',
+      p1bRaidClaim: '받기', p1bRaidClaimed: '받음', p1bRaidLocked: '미달',
+      p1bRaidPersonalTitle: '내 기여 보상', p1bRaidGlobalTitle: '전 세계 보상 (참여자 전원)',
+      p1bRaidPhaseNow: '지금 {n}', p1bRaidKilled: '격파 보상 +{n} 쌀알 · 배지',
+      p1bStoryStart: '스토리 읽기', p1bStoryNext: '다음', p1bStoryChoose: '이쪽으로!', p1bStoryDone: '완료',
+      p1bStorySkip: '건너뛰기', p1bStoryReward: '완료 보상: 쌀알 {n}', p1bStoryPicked: '선택 완료',
+      p1bErrands: '오늘의 의뢰', p1bErrandClaim: '받기', p1bErrandGo: '진행 {a}/{b}',
+      p1bExBuy: '교환', p1bExOwned: '보유 중', p1bExLimit: '오늘 한도', p1bExOnce: '1회 한정', p1bExCost: '쌀알 {n}',
+      p1bExNoSaal: '쌀알이 부족해요 (필요 {n})', p1bExNoSaalShort: '쌀알 부족', p1bSaalBalance: '쌀알 {n}',
+      p1bToastCrafted: '제작 완료: {n}', p1bToastEquip: '장착: {n}', p1bToastSetOn: '세트 발동! {n}',
+      p1bToastInsufficient: '재료가 부족해요', p1bToastNeedItem: '{n} 제작이 먼저 필요해요',
+      p1bToastAlreadyOwned: '이미 만들어 둔 장비예요', p1bToastCodex: '도감 {n}/{t} · {name}',
+      p1bToastRaidHit: '-{n} 피해! (내 기여 {d})', p1bToastRaidClaim: '+{n} 쌀알', p1bToastEx: '교환 완료: {n}',
+      p1bToastExNoSaal: '쌀알이 부족해요', p1bToastExLimit: '오늘 한도를 다 썼어요',
+      p1bToastErrand: '의뢰 완료! {n}', p1bToastStory: '1화 완료! 쌀알 +{n}',
+      p1bLevelTitle: '쌀먹 레벨 {n}', p1bDay: '오늘', p1bWeekShort: '주간',
+      p1bRaidSeolTag: '설날 한정 스킨', p1bRaidSeolBadge: '설날 한정 배지',
+      p1bFooterNoCash: '쌀알은 게임 안에서만 쓰고 현금으로 바꿀 수 없어요.',
+      p1bRaidHonestShort: '로컬 페이스메이커(추정) — 실제 전 세계 집계 아님',
+      p1bAdBtn: '보기'
+    },
+    en: {
+      p1bTitle: 'Codex · Craft · Raid', p1bSub: '12 recipes · 48 codex · Golden Golem · Episode 1',
+      p1bTabCraft: 'Craft', p1bTabCodex: 'Codex', p1bTabRaid: 'Raid', p1bTabStory: 'Story', p1bTabEx: 'Exchange',
+      p1bOpen: 'Open', p1bClose: 'Close',
+      p1bCraftBtn: 'Craft', p1bCrafted: 'Crafted', p1bEquip: 'Equip', p1bEquipped: 'Equipped', p1bNotBuilt: 'Not owned',
+      p1bNeed: 'Materials', p1bLack: 'Missing: {n}', p1bNeedItem: 'Base gear: {n}', p1bOwnedTag: 'Owned',
+      p1bSlot: 'Slot', p1bSetsTitle: 'Set bonuses', p1bSetOn: 'Active', p1bSetOff: 'Inactive',
+      p1bCodexTitle: 'Ssalmeok Codex', p1bCodexCount: '{n} / {t}', p1bCodexNext: '{n} entries to next reward', p1bCodexMax: 'Codex complete!',
+      p1bCodexPassive: 'Codex passives', p1bLocked: 'Locked', p1bFuture: 'Coming in a later episode',
+      p1bRaidPersonal: 'My contribution', p1bRaidGlobal: 'Worldwide (est.)', p1bRaidWeek: 'Week {w}',
+      p1bRaidHit: 'Sortie and strike', p1bRaidHitPreview: 'Hit damage {n}',
+      p1bRaidClosed: 'The golem appears 5 minutes every 2 hours · next {t}',
+      p1bRaidCooldown: 'Ready in {s}s', p1bRaidWindowLimit: 'All 5 strikes used in this appearance',
+      p1bRaidBossDown: 'Golden Golem defeated this week!', p1bRaidNext: 'Next spawn {t}', p1bRaidSpawn: 'Golden Golem appeared! Strike within 5 minutes',
+      p1bRaidClaim: 'Claim', p1bRaidClaimed: 'Claimed', p1bRaidLocked: 'Not reached',
+      p1bRaidPersonalTitle: 'My milestones', p1bRaidGlobalTitle: 'Worldwide rewards (all participants)',
+      p1bRaidPhaseNow: 'Now: {n}', p1bRaidKilled: 'Kill reward +{n} Ssalal · badge',
+      p1bStoryStart: 'Read the story', p1bStoryNext: 'Next', p1bStoryChoose: 'This way!', p1bStoryDone: 'Done',
+      p1bStorySkip: 'Skip', p1bStoryReward: 'Completion reward: {n} Ssalal', p1bStoryPicked: 'Choice made',
+      p1bErrands: "Today's errands", p1bErrandClaim: 'Claim', p1bErrandGo: 'Progress {a}/{b}',
+      p1bExBuy: 'Exchange', p1bExOwned: 'Owned', p1bExLimit: 'Daily limit', p1bExOnce: 'One-time', p1bExCost: '{n} Ssalal',
+      p1bExNoSaal: 'Not enough Ssalal (need {n})', p1bExNoSaalShort: 'Low Ssalal', p1bSaalBalance: 'Ssalal {n}',
+      p1bToastCrafted: 'Crafted: {n}', p1bToastEquip: 'Equipped: {n}', p1bToastSetOn: 'Set active! {n}',
+      p1bToastInsufficient: 'Not enough materials', p1bToastNeedItem: 'Craft {n} first',
+      p1bToastAlreadyOwned: 'You already own this gear', p1bToastCodex: 'Codex {n}/{t} · {name}',
+      p1bToastRaidHit: '-{n} damage! (my {d})', p1bToastRaidClaim: '+{n} Ssalal', p1bToastEx: 'Exchanged: {n}',
+      p1bToastExNoSaal: 'Not enough Ssalal', p1bToastExLimit: 'Daily limit reached',
+      p1bToastErrand: 'Errand complete! {n}', p1bToastStory: 'Episode 1 done! Ssalal +{n}',
+      p1bLevelTitle: 'Ssalmeok Lv.{n}', p1bDay: 'Today', p1bWeekShort: 'Weekly',
+      p1bRaidSeolTag: 'Seollal skin', p1bRaidSeolBadge: 'Seollal badge',
+      p1bFooterNoCash: 'Ssalal is for in-game use only and cannot be exchanged for cash.',
+      p1bRaidHonestShort: 'Local pacemaker (est.) — not a live worldwide tally',
+      p1bAdBtn: 'Watch'
+    },
+    jp: {
+      p1bTitle: '図鑑・製作・レイド', p1bSub: '製作12・図鑑48・黄金ゴーレム・ストーリー第1話',
+      p1bTabCraft: '製作', p1bTabCodex: '図鑑', p1bTabRaid: 'レイド', p1bTabStory: 'ストーリー', p1bTabEx: '交換所',
+      p1bOpen: '開く', p1bClose: '閉じる',
+      p1bCraftBtn: '製作', p1bCrafted: '製作済', p1bEquip: '装備', p1bEquipped: '装備中', p1bNotBuilt: '未所持',
+      p1bNeed: '素材', p1bLack: '不足: {n}', p1bNeedItem: '素材装備: {n}', p1bOwnedTag: '所持',
+      p1bSlot: 'スロット', p1bSetsTitle: 'セット効果', p1bSetOn: '発動', p1bSetOff: '未発動',
+      p1bCodexTitle: 'サラル図鑑', p1bCodexCount: '{n} / {t}', p1bCodexNext: '次の報酬まであと{n}枠', p1bCodexMax: '図鑑コンプ！',
+      p1bCodexPassive: '図鑑パッシブ', p1bLocked: '未解放', p1bFuture: '次話で公開',
+      p1bRaidPersonal: '自分の貢献', p1bRaidGlobal: '全世界（推定）', p1bRaidWeek: '今週 {w}',
+      p1bRaidHit: '出撃して攻撃', p1bRaidHitPreview: '攻撃ダメージ {n}',
+      p1bRaidClosed: 'ゴーレムは2時間ごとに5分だけ出現・次回 {t}',
+      p1bRaidCooldown: '再出撃まで{s}秒', p1bRaidWindowLimit: '今回の出現で5回攻撃済み',
+      p1bRaidBossDown: '今週の黄金ゴーレム撃破！', p1bRaidNext: '次の出現 {t}', p1bRaidSpawn: '黄金ゴーレム出現！5分以内に攻撃しよう',
+      p1bRaidClaim: '受取', p1bRaidClaimed: '受取済', p1bRaidLocked: '未達',
+      p1bRaidPersonalTitle: '自分の貢献報酬', p1bRaidGlobalTitle: '全世界報酬（参加者全員）',
+      p1bRaidPhaseNow: '現在 {n}', p1bRaidKilled: '撃破報酬 +{n} サラル・バッジ',
+      p1bStoryStart: 'ストーリーを読む', p1bStoryNext: '次へ', p1bStoryChoose: 'こっちにする！', p1bStoryDone: '完了',
+      p1bStorySkip: 'スキップ', p1bStoryReward: '完了報酬：サラル{n}', p1bStoryPicked: '選択済み',
+      p1bErrands: '今日の依頼', p1bErrandClaim: '受取', p1bErrandGo: '進行 {a}/{b}',
+      p1bExBuy: '交換', p1bExOwned: '所持済み', p1bExLimit: '本日の上限', p1bExOnce: '1回限定', p1bExCost: 'サラル {n}',
+      p1bExNoSaal: 'サラルが足りません（必要 {n}）', p1bExNoSaalShort: 'サラル不足', p1bSaalBalance: 'サラル {n}',
+      p1bToastCrafted: '製作完了：{n}', p1bToastEquip: '装備：{n}', p1bToastSetOn: 'セット発動！{n}',
+      p1bToastInsufficient: '素材が足りません', p1bToastNeedItem: '先に{n}の製作が必要です',
+      p1bToastAlreadyOwned: 'すでに持っている装備です', p1bToastCodex: '図鑑 {n}/{t}・{name}',
+      p1bToastRaidHit: '-{n}ダメージ！（自分の貢献 {d}）', p1bToastRaidClaim: '+{n} サラル', p1bToastEx: '交換完了：{n}',
+      p1bToastExNoSaal: 'サラルが足りません', p1bToastExLimit: '本日の上限に達しました',
+      p1bToastErrand: '依頼完了！{n}', p1bToastStory: '第1話完了！サラル +{n}',
+      p1bLevelTitle: 'サラルレベル {n}', p1bDay: '今日', p1bWeekShort: '週間',
+      p1bRaidSeolTag: '旧正月限定スキン', p1bRaidSeolBadge: '旧正月限定バッジ',
+      p1bFooterNoCash: 'サラルはゲーム内でしか使えず、現金には交換できません。',
+      p1bRaidHonestShort: 'ローカルペースメーカー（推定）— 実際の全世界集計ではありません',
+      p1bAdBtn: '見る'
+    }
+  };
+
+  /* 금지 문구·표기 검사 패턴 (테스트·preflight가 사용 — 데이터에는 0건이어야 함) */
+  var LEGAL = {
+    forbiddenPatterns: [
+      '₩', 'KRW', 'USD', '\\$',
+      '(현금|상품권|가상자산)\\s*(환전|교환|지급|보상|경품|지급)',
+      '(수익|확정)\\s*(보장|수익)', '월\\s*\\d+\\s*(원|만원)', '고수익', '배당', '투자\\s*수익',
+      '1\\s*쌀알\\s*=', '쌀알\\s*=\\s*\\d', '현금으로\\s*(바꿔|환전|지급|출금)'
+    ],
+    forbiddenLiteral: ['₩', '환전', '출금', '양도', '송금', '판매', '구매'],
+    requiredNoticeKeys: ['noCash', 'raidHonest'],
+    requiredTokens: { kr: ['현금으로 바꿀 수 없'], en: ['cannot be exchanged for cash'], jp: ['現金に交換'] }
+  };
+
+  /* 전체 보너스 상한(장비+세트+도감 합산) — "밸런스 붕괴 0" 불변식 */
+  var BONUS_CAPS = {
+    pickDmg: 0.25, newsScore: 0.45, scoopBonus: 0.25, harvestTiming: 0.10, growTime: -0.30,
+    harvestYield: 0.19, nodeGold: 0.20, tradeFeePp: -2, piFam: 0.15, piDailyCap: 20,
+    raidDmg: 0.30, allGold: 0.07, critPp: 1
+  };
+  var TRADE_FEE_FLOOR_PCT = 2;
+
+  var DATA = {
+    meta: META, langs: LANGS, rarities: RARITIES, rarityName: RARITY_NAME,
+    mats: MATS, slots: SLOTS, slotName: SLOT_NAME,
+    effectMeta: EFFECT_META, effectKeys: EFFECT_KEYS, bonusCaps: BONUS_CAPS, tradeFeeFloorPct: TRADE_FEE_FLOOR_PCT,
+    recipes: RECIPES, sets: SETS,
+    codex: CODEX, codexTotal: CODEX_TOTAL, codexTiers: CODEX_TIERS, codexCaps: CODEX_CAPS,
+    codexRarityTotals: CODEX_RARITY_TOTALS,
+    raid: RAID, story: STORY, errands: ERRANDS, exchange: EXCHANGE, cosmeticSlots: COSMETIC_SLOTS,
+    notices: NOTICES, i18n: I18N, legal: LEGAL
+  };
+  return deepFreeze(DATA);
+});
+</script>
+<script>
+/* ============================================================================
+ * p1b_engine.js — 「메타버스 쌀먹 타이쿤」 P1-B 독립 모듈 · 순수 엔진 (v1.0.0)
+ * ----------------------------------------------------------------------------
+ * DOM 0 · 외부 요청 0 · 현재 시각 조회 의존 0(모든 시간은 인자 at(ms)로 주입 → 결정적 테스트)
+ * Node(CommonJS) `require('./p1b_engine.js')` · 브라우저 classic script `P1B` 전역 겸용
+ * 선행: p1b_data.js (P1B_DATA)
+ *
+ * state 형태(게임 본체 그대로):
+ *   state.p1b   ← 이 모듈의 상태 블록 (defaultP1B / normalizeP1B)
+ *   state.inv   ← 기존 P1-A 인벤토리 { ore, gem, ... }  (ore·gem 재료 재사용)
+ *   state.p1    ← 기존 P1-A { saal, saalTotal, ... }     (쌀알 잔액)
+ *   state.gold / state.pi / state.coupons (있으면 사용)
+ *
+ * 주요 API
+ *   defaultP1B() · normalizeP1B(raw)
+ *   craftItem(state, id) · equipItem(state, id) · canCraft(state, id) · matGain(state, mat, n, at) · matCount(state, mat)
+ *   gearEffects(state) · activeSets(state) · bonuses(state) · codexPassive(state)
+ *   unlockCodex(state, id)
+ *   hitRaidBoss(state, { at, dmg? }) · claimRaidReward(state, kind, id, at) · raidView(state, at) · raidHitBase(state)
+ *   exchangeRice(state, id, at) · exchangeState(state, at)
+ *   claimStory(state, chapterId, choiceId) · errandAdd(state, id, n, at) · claimErrand(state, id, at) · errandState(state, at)
+ *   tx(triplet, lang) · t(key, params, lang) · setLang(l) · rewardText(reward, lang)
+ *   dayKeyKst(at) · isoWeekKey(at) · weekStartAt(at) · windowInfo(at) · pacemakerDealt(at)
+ *   setHooks({ saalBonus }) · grantSaal(state, n)
+ * ========================================================================== */
+(function (root, factory) {
+  var DATA = null;
+  if (typeof module === 'object' && module.exports) { DATA = require('./p1b_data.js'); }
+  else { DATA = root.P1B_DATA; }
+  var api = factory(DATA);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.P1B = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (DATA) {
+  'use strict';
+  if (!DATA) throw new Error('P1B_DATA missing: load p1b_data.js before p1b_engine.js');
+
+  var VERSION = DATA.meta.version;
+  var HOUR = 3600000, DAY = 86400000, KST = 9 * HOUR;
+
+  /* ---------- 인덱스 ---------- */
+  function indexBy(arr, key) { var m = {}; arr.forEach(function (x) { m[x[key]] = x; }); return m; }
+  var RECIPE = indexBy(DATA.recipes, 'id');
+  var SET = indexBy(DATA.sets, 'id');
+  var CODEX = indexBy(DATA.codex, 'id');
+  var MAT = indexBy(DATA.mats, 'id');
+  var EXCH = indexBy(DATA.exchange, 'id');
+  var ERRAND = indexBy(DATA.errands, 'id');
+  var RECIPE_IDS = DATA.recipes.map(function (r) { return r.id; });
+  var SLOTS = DATA.slots;
+  var EFFECT_KEYS = DATA.effectKeys;
+  var BONUS_KEYS = EFFECT_KEYS.concat(['critPp']);
+  var P1B_MATS = DATA.mats.filter(function (m) { return m.src === 'p1b'; }).map(function (m) { return m.id; });
+  var PERSONAL_IDS = DATA.raid.personalMilestones.map(function (m) { return m.id; });
+  var GLOBAL_IDS = DATA.raid.globalMilestones.map(function (m) { return m.id; });
+  var ONCE_IDS = DATA.exchange.filter(function (e) { return e.limit.kind === 'once'; }).map(function (e) { return e.id; });
+  var ERRAND_IDS = DATA.errands.map(function (e) { return e.id; });
+  var CHAPTER_IDS = DATA.story.chapters.map(function (c) { return c.id; });
+
+  /* ---------- 숫자 유틸 ---------- */
+  function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+  function clampInt(v, lo, hi) {
+    var n = Number(v);
+    if (!isFinite(n)) return lo;
+    n = Math.floor(n);
+    return n < lo ? lo : (n > hi ? hi : n);
+  }
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function uniqAllowed(arr, allowed) {
+    var out = [];
+    if (!Array.isArray(arr)) return out;
+    for (var i = 0; i < arr.length; i++) {
+      var v = arr[i];
+      if (typeof v === 'string' && allowed.indexOf(v) >= 0 && out.indexOf(v) < 0) out.push(v);
+    }
+    return out;
+  }
+  function clampCap(cap, v) { return cap >= 0 ? Math.max(0, Math.min(v, cap)) : Math.min(0, Math.max(v, cap)); }
+
+  /* ========================================================================
+   * 0. 시간 키 (KST = UTC+9 · 결정적 · 전부 at(ms) 인자)
+   * ====================================================================== */
+  function dayKeyKst(at) {
+    var d = new Date(at + KST);
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+  /* 월요일 00:00 KST 시작 timestamp */
+  function weekStartAt(at) {
+    var day = Math.floor((at + KST) / DAY);
+    var dow = (((day + 3) % 7) + 7) % 7;           /* 1970-01-01=목요일 → 월=0 … 일=6 */
+    return (day - dow) * DAY - KST;
+  }
+  /* ISO 주 (월요일 시작 · KST 달력 기준) — 예: '2027-W01' */
+  function isoWeekKey(at) {
+    var d = new Date(at + KST);
+    var t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    var dn = t.getUTCDay() || 7;                    /* 월=1 … 일=7 */
+    t.setUTCDate(t.getUTCDate() + 4 - dn);          /* 그 주의 목요일 */
+    var isoY = t.getUTCFullYear();
+    var y0 = Date.UTC(isoY, 0, 1);
+    var wk = Math.ceil((((t.getTime() - y0) / DAY) + 1) / 7);
+    return isoY + '-W' + pad2(wk);
+  }
+  /* 2시간 주기 5분 출현 윈도우 (UTC 짝수 시 정각 = KST 홀수 시 정각) */
+  function windowInfo(at) {
+    var R = DATA.raid;
+    var idx = Math.floor(at / R.windowPeriodMs);
+    var start = idx * R.windowPeriodMs;
+    var end = start + R.windowLenMs;
+    var open = at >= start && at < end;
+    return { idx: idx, start: start, end: end, startAt: start, endAt: end, open: open, leftMs: open ? end - at : 0, nextAt: start + R.windowPeriodMs };
+  }
+  /* 이번 주(월 00:00 KST 시작)에 시작된 5분 윈도우 수 (0..84) */
+  function windowsStartedInWeek(at) {
+    var R = DATA.raid;
+    var ws = weekStartAt(at);
+    var first = Math.ceil(ws / R.windowPeriodMs) * R.windowPeriodMs;
+    if (at < first) return 0;
+    return Math.min(R.windowsPerWeek, Math.floor((at - first) / R.windowPeriodMs) + 1);
+  }
+
+  /* ========================================================================
+   * 1. 상태 기본값 · 정규화
+   * ====================================================================== */
+  function defaultP1B() {
+    return {
+      v: 1,
+      mats: { clip: 0, straw: 0, fur: 0, shard: 0 },
+      gains: { day: '', clip: 0, straw: 0, fur: 0, shard: 0 },   /* 재료별 오늘 획득량(일일 상한 계산) */
+      craft: { built: [], made: [], slots: { tool: '', charm: '', buddy: '' } },
+      codex: { seen: [] },
+      raid: { week: '', dealt: 0, hits: 0, win: '', winHits: 0, lastHitAt: 0, claimed: [], gclaimed: [], killedAt: 0, badge: '', seolBadge: '' },
+      story: { done: [], choices: [] },
+      errand: { day: '', prog: { er_pi: 0, er_merchant: 0, er_reporter: 0 }, claimed: [] },
+      ex: { day: '', counts: {}, owned: [], cosmetics: {}, boostUntil: 0, spent: 0 }
+    };
+  }
+  function normalizeP1B(raw) {
+    var d = defaultP1B();
+    if (!raw || typeof raw !== 'object') return d;
+    /* 재료 */
+    var rm = (raw.mats && typeof raw.mats === 'object') ? raw.mats : {};
+    P1B_MATS.forEach(function (id) { d.mats[id] = clampInt(rm[id], 0, 999999999); });
+    /* 오늘 재료 획득량(상한 클램프) */
+    var rg = (raw.gains && typeof raw.gains === 'object') ? raw.gains : {};
+    d.gains.day = typeof rg.day === 'string' ? rg.day : '';
+    P1B_MATS.forEach(function (id) { d.gains[id] = clampInt(rg[id], 0, MAT[id].dailyCap || 0); });
+    /* 제작 */
+    var cr = (raw.craft && typeof raw.craft === 'object') ? raw.craft : {};
+    var built = uniqAllowed(cr.built, RECIPE_IDS);
+    d.craft.built = built;
+    var made = uniqAllowed(cr.made, RECIPE_IDS);
+    built.forEach(function (id) { if (made.indexOf(id) < 0) made.push(id); });
+    d.craft.made = made;
+    var sl = (cr.slots && typeof cr.slots === 'object') ? cr.slots : {};
+    SLOTS.forEach(function (s) {
+      var id = sl[s];
+      if (typeof id === 'string' && RECIPE[id] && RECIPE[id].slot === s && built.indexOf(id) >= 0) d.craft.slots[s] = id;
+    });
+    /* 도감 */
+    var cx = (raw.codex && typeof raw.codex === 'object') ? raw.codex : {};
+    d.codex.seen = uniqAllowed(cx.seen, DATA.codex.map(function (c) { return c.id; }));
+    /* 레이드 */
+    var rd = (raw.raid && typeof raw.raid === 'object') ? raw.raid : {};
+    d.raid.week = typeof rd.week === 'string' ? rd.week : '';
+    d.raid.dealt = clampInt(rd.dealt, 0, 1e12);
+    d.raid.hits = clampInt(rd.hits, 0, 1e9);
+    d.raid.win = (typeof rd.win === 'string' || typeof rd.win === 'number') ? String(rd.win) : '';
+    d.raid.winHits = clampInt(rd.winHits, 0, DATA.raid.maxAssaultsPerWindow);
+    d.raid.lastHitAt = clampInt(rd.lastHitAt, 0, 9e15);
+    d.raid.claimed = uniqAllowed(rd.claimed, PERSONAL_IDS);
+    d.raid.gclaimed = uniqAllowed(rd.gclaimed, GLOBAL_IDS);
+    d.raid.killedAt = clampInt(rd.killedAt, 0, 9e15);
+    d.raid.badge = typeof rd.badge === 'string' ? rd.badge : '';
+    d.raid.seolBadge = typeof rd.seolBadge === 'string' ? rd.seolBadge : '';
+    /* 스토리 */
+    var st = (raw.story && typeof raw.story === 'object') ? raw.story : {};
+    d.story.done = uniqAllowed(st.done, CHAPTER_IDS);
+    var choices = [];
+    if (Array.isArray(st.choices)) {
+      st.choices.forEach(function (c) {
+        if (c && typeof c === 'object' && CHAPTER_IDS.indexOf(c.ch) >= 0 && (c.id === 'a' || c.id === 'b') && !choices.some(function (x) { return x.ch === c.ch; })) {
+          choices.push({ ch: c.ch, id: c.id });
+        }
+      });
+    }
+    d.story.choices = choices;
+    /* 일일 의뢰 */
+    var er = (raw.errand && typeof raw.errand === 'object') ? raw.errand : {};
+    d.errand.day = typeof er.day === 'string' ? er.day : '';
+    var ep = (er.prog && typeof er.prog === 'object') ? er.prog : {};
+    DATA.errands.forEach(function (e) { d.errand.prog[e.id] = clampInt(ep[e.id], 0, e.need); });
+    d.errand.claimed = uniqAllowed(er.claimed, ERRAND_IDS);
+    /* 쌀알 교환소 */
+    var ex = (raw.ex && typeof raw.ex === 'object') ? raw.ex : {};
+    d.ex.day = typeof ex.day === 'string' ? ex.day : '';
+    var cnt = (ex.counts && typeof ex.counts === 'object') ? ex.counts : {};
+    DATA.exchange.forEach(function (it) { if (it.limit.kind === 'daily' && cnt[it.id] !== undefined) d.ex.counts[it.id] = clampInt(cnt[it.id], 0, it.limit.n); });
+    d.ex.owned = uniqAllowed(ex.owned, ONCE_IDS);
+    var cos = (ex.cosmetics && typeof ex.cosmetics === 'object') ? ex.cosmetics : {};
+    DATA.cosmeticSlots.forEach(function (s) { if (typeof cos[s] === 'string' && cos[s]) d.ex.cosmetics[s] = cos[s]; });
+    d.ex.boostUntil = clampInt(ex.boostUntil, 0, 9e15);
+    d.ex.spent = clampInt(ex.spent, 0, 1e15);
+    return d;
+  }
+  function p1bOf(state) {
+    if (!state || typeof state !== 'object') throw new Error('P1B: state object required');
+    if (!state.p1b || typeof state.p1b !== 'object') state.p1b = defaultP1B();
+    return state.p1b;
+  }
+  function p1bPeek(state) {
+    return (state && state.p1b && typeof state.p1b === 'object') ? state.p1b : defaultP1B();
+  }
+
+  /* ========================================================================
+   * 2. i18n 헬퍼
+   * ====================================================================== */
+  var curLang = 'kr';
+  function setLang(l) { if (DATA.langs.indexOf(l) >= 0) curLang = l; return curLang; }
+  function getLang() { return curLang; }
+  function tx(triplet, lang) {
+    if (!triplet) return '';
+    var L = lang || curLang;
+    if (triplet[L] !== undefined && triplet[L] !== '') return triplet[L];
+    return triplet.kr || '';
+  }
+  function t(key, params, lang) {
+    var L = lang || curLang;
+    var dict = DATA.i18n[L] || DATA.i18n.kr;
+    var s = dict[key] !== undefined ? dict[key] : (DATA.i18n.kr[key] !== undefined ? DATA.i18n.kr[key] : key);
+    if (params) Object.keys(params).forEach(function (k) { s = s.split('{' + k + '}').join(String(params[k])); });
+    return s;
+  }
+  function rewardText(reward, lang) {
+    var L = lang || curLang, parts = [];
+    if (!reward) return '';
+    if (reward.saal) parts.push(tx(DATA.meta.saalName, L) + ' ' + reward.saal);
+    if (reward.gold) parts.push(tx(DATA.meta.goldName, L) + ' +' + reward.gold);
+    if (reward.piFam) parts.push(tx(DATA.effectMeta.piFam.name, L) + ' +' + reward.piFam);
+    Object.keys(reward).forEach(function (k) {
+      if (k === 'saal' || k === 'gold' || k === 'piFam') return;
+      if (MAT[k]) parts.push(tx(MAT[k].name, L) + ' ' + reward[k]);
+    });
+    return parts.join(' · ');
+  }
+
+  /* ========================================================================
+   * 3. 쌀알 지급 훅 (v2.4 서포터 +20% 같은 보정을 선택적으로 연결)
+   * ====================================================================== */
+  var hooks = { saalBonus: null };
+  function setHooks(h) {
+    if (h && typeof h === 'object' && 'saalBonus' in h) hooks.saalBonus = typeof h.saalBonus === 'function' ? h.saalBonus : null;
+    return { saalBonus: hooks.saalBonus };
+  }
+  function grantSaal(state, n) {
+    n = Math.max(0, Math.round(num(n, 0)));
+    if (!n) return 0;
+    var v = n;
+    if (hooks.saalBonus) {
+      var b = Math.round(num(hooks.saalBonus(n), n));
+      if (isFinite(b) && b >= 0) v = b;
+    }
+    if (!state.p1 || typeof state.p1 !== 'object') state.p1 = { saal: 0 };
+    var cur = Math.max(0, Math.floor(num(state.p1.saal, 0)));
+    state.p1.saal = cur + v;
+    if (typeof state.p1.saalTotal === 'number' && isFinite(state.p1.saalTotal)) state.p1.saalTotal += v;
+    return v;
+  }
+
+  /* ========================================================================
+   * 4. 재료 · 제작 · 장착 · 세트 · 보너스
+   * ====================================================================== */
+  function matCount(state, mat) {
+    var m = MAT[mat];
+    if (!m) return 0;
+    var v = (m.src === 'inv') ? (state && state.inv ? state.inv[mat] : 0) : p1bPeek(state).mats[mat];
+    v = num(v, 0);
+    return v > 0 ? Math.floor(v) : 0;
+  }
+  function matGain(state, mat, n, at) {
+    var m = MAT[mat];
+    if (!m) return { ok: false, reason: 'unknown', mat: mat };
+    n = Math.floor(num(n, 0));
+    if (n <= 0) return { ok: false, reason: 'bad_n', mat: mat };
+    var capped = false, want = n;
+    if (m.src === 'p1b' && m.dailyCap > 0) {
+      if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time', mat: mat };
+      var pg = p1bOf(state);
+      var dk = dayKeyKst(at);
+      if (pg.gains.day !== dk) { pg.gains.day = dk; P1B_MATS.forEach(function (id) { pg.gains[id] = 0; }); }
+      var used = clampInt(pg.gains[mat], 0, m.dailyCap);
+      var room = Math.max(0, m.dailyCap - used);
+      if (room <= 0) return { ok: false, reason: 'daily_cap', mat: mat, cap: m.dailyCap };
+      if (n > room) { n = room; capped = true; }
+      pg.gains[mat] = used + n;
+    }
+    if (m.src === 'inv') {
+      if (!state.inv || typeof state.inv !== 'object') state.inv = {};
+      state.inv[mat] = Math.max(0, Math.floor(num(state.inv[mat], 0))) + n;
+    } else {
+      var p = p1bOf(state);
+      p.mats[mat] = Math.max(0, Math.floor(num(p.mats[mat], 0))) + n;
+    }
+    var cx = unlockCodex(state, 'mat_' + mat);
+    return { ok: true, mat: mat, got: n, want: want, capped: capped, have: matCount(state, mat), codex: cx };
+  }
+  function canCraft(state, id) {
+    var r = RECIPE[id];
+    if (!r) return { ok: false, reason: 'unknown' };
+    var p = p1bPeek(state);
+    if (p.craft.built.indexOf(id) >= 0) return { ok: false, reason: 'already_owned' };
+    if (r.needItem && p.craft.built.indexOf(r.needItem) < 0) return { ok: false, reason: 'missing_item', item: r.needItem };
+    var lack = {}, any = false;
+    Object.keys(r.need).forEach(function (k) {
+      var have = matCount(state, k);
+      if (have < r.need[k]) { lack[k] = r.need[k] - have; any = true; }
+    });
+    if (any) return { ok: false, reason: 'insufficient', lack: lack };
+    return { ok: true, id: id };
+  }
+  function craftItem(state, id) {
+    var r = RECIPE[id];
+    if (!r) return { ok: false, reason: 'unknown', id: id };
+    var p = p1bOf(state);
+    var dry = canCraft(state, id);
+    if (!dry.ok) { var o = { ok: false, reason: dry.reason, id: id }; if (dry.lack) o.lack = dry.lack; if (dry.item) o.item = dry.item; return o; }
+    /* 재료 소모 (검사 통과 후에만 변경 → 실패 시 원자성 보장) */
+    Object.keys(r.need).forEach(function (k) {
+      var have = matCount(state, k);
+      if (MAT[k].src === 'inv') state.inv[k] = have - r.need[k];
+      else p.mats[k] = have - r.need[k];
+    });
+    if (r.needItem) {
+      p.craft.built = p.craft.built.filter(function (x) { return x !== r.needItem; });
+      var baseSlot = RECIPE[r.needItem].slot;
+      if (p.craft.slots[baseSlot] === r.needItem) p.craft.slots[baseSlot] = '';
+    }
+    p.craft.built.push(id);
+    if (p.craft.made.indexOf(id) < 0) p.craft.made.push(id);
+    var equipped = false;
+    if (!p.craft.slots[r.slot]) { p.craft.slots[r.slot] = id; equipped = true; }
+    var cx = unlockCodex(state, 'gear_' + id);
+    var hidden = null;
+    if (RECIPE_IDS.every(function (x) { return p.craft.made.indexOf(x) >= 0; })) hidden = unlockCodex(state, 'hid_craft12');
+    return { ok: true, id: id, equipped: equipped, consumed: r.needItem || null, codex: cx, hidden: hidden, effects: gearEffects(state), sets: activeSets(state) };
+  }
+  function equipItem(state, id) {
+    var r = RECIPE[id];
+    if (!r) return { ok: false, reason: 'unknown', id: id };
+    var p = p1bOf(state);
+    if (p.craft.built.indexOf(id) < 0) return { ok: false, reason: 'not_built', id: id };
+    var prev = p.craft.slots[r.slot] || '';
+    p.craft.slots[r.slot] = id;
+    return { ok: true, id: id, slot: r.slot, prev: prev, effects: gearEffects(state), sets: activeSets(state) };
+  }
+  function equippedIds(state) {
+    var p = p1bPeek(state), eq = [];
+    SLOTS.forEach(function (s) { var id = p.craft.slots[s]; if (id && RECIPE[id]) eq.push(id); });
+    return eq;
+  }
+  function activeSetsFrom(eq) {
+    var out = [];
+    DATA.sets.forEach(function (s) {
+      var on = s.need.every(function (group) { return group.some(function (id) { return eq.indexOf(id) >= 0; }); });
+      if (on) out.push(s.id);
+    });
+    return out;
+  }
+  function activeSets(state) { return activeSetsFrom(equippedIds(state)); }
+  function gearEffects(state) {
+    var eq = equippedIds(state), out = {};
+    EFFECT_KEYS.forEach(function (k) { out[k] = 0; });
+    eq.forEach(function (id) {
+      var r = RECIPE[id];
+      Object.keys(r.effect).forEach(function (k) { if (out[k] !== undefined) out[k] += r.effect[k]; });
+    });
+    DATA.sets.forEach(function (s) {
+      var on = s.need.every(function (group) { return group.some(function (id) { return eq.indexOf(id) >= 0; }); });
+      if (on) Object.keys(s.bonus).forEach(function (k) { if (out[k] !== undefined) out[k] += s.bonus[k]; });
+    });
+    EFFECT_KEYS.forEach(function (k) { out[k] = Math.round(clampCap(DATA.effectMeta[k].cap, out[k]) * 1e6) / 1e6; });
+    return out;
+  }
+
+  /* ========================================================================
+   * 5. 도감
+   * ====================================================================== */
+  function codexPassive(state) {
+    var n = p1bPeek(state).codex.seen.length;
+    var out = { allGold: 0, harvestYield: 0, critPp: 0, tradeFeePp: 0, newsScore: 0, title: false };
+    DATA.codexTiers.forEach(function (tr) {
+      if (n >= tr.need) {
+        if (tr.key === 'title') out.title = true;
+        else out[tr.key] = (out[tr.key] || 0) + tr.v;
+      }
+    });
+    Object.keys(DATA.codexCaps).forEach(function (k) { out[k] = clampCap(DATA.codexCaps[k], out[k]); });
+    return out;
+  }
+  function unlockCodex(state, id) {
+    var e = CODEX[id];
+    if (!e) return { ok: false, reason: 'unknown', id: id };
+    var p = p1bOf(state);
+    var seen = p.codex.seen;
+    if (seen.indexOf(id) >= 0) return { ok: false, reason: 'duplicate', id: id, count: seen.length };
+    var before = seen.length;
+    seen.push(id);
+    var count = seen.length;
+    var crossed = [];
+    DATA.codexTiers.forEach(function (tr) { if (before < tr.need && count >= tr.need) crossed.push({ key: tr.key, v: tr.v, need: tr.need }); });
+    return { ok: true, id: id, cat: e.cat, rarity: e.rarity, count: count, total: DATA.codexTotal, tiers: crossed, passive: codexPassive(state) };
+  }
+  function codexProgress(state) {
+    var seen = p1bPeek(state).codex.seen;
+    var n = seen.length;
+    var next = null;
+    DATA.codexTiers.forEach(function (tr) { if (!next && n < tr.need) next = tr; });
+    var unclaimed = null;
+    return {
+      count: n, total: DATA.codexTotal, next: next ? { need: next.need, left: next.need - n, key: next.key, label: next.label } : null,
+      passive: codexPassive(state)
+    };
+  }
+  /* 장비 + 세트 + 도감 패시브 합산(상한 적용) — 게임 본체가 읽는 최종 보정표 */
+  function bonuses(state) {
+    var g = gearEffects(state), c = codexPassive(state), out = { feeFloorPct: DATA.tradeFeeFloorPct, title: !!c.title };
+    BONUS_KEYS.forEach(function (k) {
+      var v = (g[k] || 0) + (c[k] || 0);
+      v = clampCap(DATA.bonusCaps[k], v);
+      out[k] = Math.round(v * 1e6) / 1e6;
+    });
+    return out;
+  }
+
+  /* ========================================================================
+   * 6. 주간 협동 레이드 「황금 골렘」 — 로컬 페이스메이커(정직 표기)
+   * ====================================================================== */
+  function seed01(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return ((h >>> 0) % 100000) / 100000;
+  }
+  function pmTotal(weekKey) {
+    var pc = DATA.raid.pacemaker;
+    return pc.totalMin + (pc.totalMax - pc.totalMin) * seed01(weekKey);
+  }
+  /* 페이스메이커(다른 쌀먹들의 몫을 흉내 낸 결정적 곡선) 누적 데미지 */
+  function pacemakerDealt(at) {
+    var R = DATA.raid;
+    var wk = isoWeekKey(at);
+    var w = windowsStartedInWeek(at);
+    var f = w / R.windowsPerWeek;
+    var eased = Math.pow(Math.max(0, Math.min(1, f)), R.pacemaker.curvePow);
+    var v = Math.floor(R.hpWeekly * pmTotal(wk) * eased);
+    return Math.max(0, Math.min(R.hpWeekly, v));
+  }
+  /* pct = 진행도(0=골렘 만혈, 1=격파). 페이즈: 1(0~34%) · 2(34~67%) · 3(67~100%) */
+  function phaseOf(pct) {
+    var P = DATA.raid.phases;
+    for (var i = 0; i < P.length; i++) if (pct < P[i].toPct) return P[i];
+    return P[P.length - 1];
+  }
+  function raidHitBase(state) {
+    var b = bonuses(state);
+    return Math.round(DATA.raid.baseHitDmg * (1 + (b.raidDmg || 0)));
+  }
+  function raidResetIfNeeded(raid, wk) {
+    if (raid.week === wk) return false;
+    raid.week = wk; raid.dealt = 0; raid.hits = 0; raid.win = ''; raid.winHits = 0; raid.lastHitAt = 0;
+    raid.claimed = []; raid.gclaimed = []; raid.killedAt = 0; raid.badge = ''; raid.seolBadge = '';
+    return true;
+  }
+  function hitRaidBoss(state, opts) {
+    opts = opts || {};
+    var R = DATA.raid;
+    var at = opts.at;
+    if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time' };
+    var p = p1bOf(state);
+    var wk = isoWeekKey(at);
+    raidResetIfNeeded(p.raid, wk);
+    var info = windowInfo(at);
+    if (!info.open) return { ok: false, reason: 'window_closed', nextAt: info.nextAt, at: at };
+    var pm = pacemakerDealt(at);
+    var total0 = Math.min(R.hpWeekly, pm + p.raid.dealt);
+    if (total0 >= R.hpWeekly) return { ok: false, reason: 'boss_down', at: at, globalDealt: total0 };
+    var wkey = String(info.idx);
+    if (p.raid.win !== wkey) { p.raid.win = wkey; p.raid.winHits = 0; p.raid.lastHitAt = 0; }
+    if (p.raid.winHits >= R.maxAssaultsPerWindow) return { ok: false, reason: 'window_limit', nextAt: info.start + R.windowPeriodMs, at: at };
+    if (p.raid.winHits > 0) {
+      var wait = p.raid.lastHitAt + R.assaultCooldownMs - at;
+      if (wait > 0) return { ok: false, reason: 'cooldown', waitMs: wait, at: at };
+    }
+    var baseRaw = (typeof opts.dmg === 'number' && isFinite(opts.dmg)) ? opts.dmg : raidHitBase(state);
+    var base = Math.max(1, Math.min(R.maxHitDmg, Math.round(baseRaw)));
+    var pct0 = total0 / R.hpWeekly;
+    var rush = pct0 >= R.lastRush.fromPct;
+    var phase = phaseOf(pct0);
+    var mult = (rush ? R.lastRush.mult : 1) * (phase.mult || 1);
+    var dmg = Math.min(R.maxHitDmg * R.lastRush.mult, Math.round(base * mult));
+    p.raid.dealt += dmg; p.raid.hits += 1; p.raid.winHits += 1; p.raid.lastHitAt = at;
+    var total1 = Math.min(R.hpWeekly, pm + p.raid.dealt);
+    var pct1 = total1 / R.hpWeekly;
+    var killedNow = false;
+    if (pct1 >= 1 && !p.raid.killedAt) { p.raid.killedAt = at; killedNow = true; }
+    var personalReached = DATA.raid.personalMilestones.filter(function (m) { return p.raid.dealt >= m.at && p.raid.claimed.indexOf(m.id) < 0; }).map(function (m) { return m.id; });
+    var globalReached = DATA.raid.globalMilestones.filter(function (m) { return total1 * 100 >= m.pct * R.hpWeekly && p.raid.gclaimed.indexOf(m.id) < 0; }).map(function (m) { return m.id; });
+    var cx = null;
+    if (p.raid.dealt >= 100000) { var c = unlockCodex(state, 'hid_raid100k'); if (c.ok) cx = 'hid_raid100k'; }
+    return {
+      ok: true, at: at, dmg: dmg, base: base, mult: mult, rush: rush, phase: phase.id, phaseKey: phase.key,
+      dealt: p.raid.dealt, hits: p.raid.hits, winHits: p.raid.winHits, assaultsLeft: Math.max(0, R.maxAssaultsPerWindow - p.raid.winHits),
+      cooldownUntil: at + R.assaultCooldownMs,
+      globalDealt: total1, hpLeft: R.hpWeekly - total1, pct: pct1, pct100: Math.floor(pct1 * 1000) / 10,
+      killed: pct1 >= 1, killedNow: killedNow, personalReached: personalReached, globalReached: globalReached, codex: cx
+    };
+  }
+  function claimRaidReward(state, kind, id, at) {
+    var R = DATA.raid;
+    if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time' };
+    var p = p1bOf(state);
+    raidResetIfNeeded(p.raid, isoWeekKey(at));
+    var m = null, listKey = '', isGlobal = false;
+    if (kind === 'personal') {
+      m = DATA.raid.personalMilestones.filter(function (x) { return x.id === id; })[0] || null;
+      listKey = 'claimed';
+    } else if (kind === 'global') {
+      m = DATA.raid.globalMilestones.filter(function (x) { return x.id === id; })[0] || null;
+      listKey = 'gclaimed'; isGlobal = true;
+    } else return { ok: false, reason: 'bad_kind' };
+    if (!m) return { ok: false, reason: 'unknown', kind: kind, id: id };
+    if (p.raid[listKey].indexOf(id) >= 0) return { ok: false, reason: 'already_claimed', kind: kind, id: id };
+    var pm = pacemakerDealt(at);
+    var total = Math.min(R.hpWeekly, pm + p.raid.dealt);
+    if (isGlobal) {
+      if (p.raid.dealt <= 0) return { ok: false, reason: 'not_participated', kind: kind, id: id };
+      if (total * 100 < m.pct * R.hpWeekly) return { ok: false, reason: 'not_reached', kind: kind, id: id, pct100: Math.floor(total * 1000 / R.hpWeekly) / 10, needPct: m.pct };
+    } else {
+      if (p.raid.dealt < m.at) return { ok: false, reason: 'not_reached', kind: kind, id: id, need: m.at, have: p.raid.dealt };
+    }
+    p.raid[listKey].push(id);
+    var granted = grantSaal(state, m.saal);
+    var out = { ok: true, kind: kind, id: id, saal: granted, pct100: Math.floor(total * 1000 / R.hpWeekly) / 10, dealt: p.raid.dealt, badges: [], codex: null };
+    if (isGlobal && m.badge) { p.raid.badge = m.badge; out.badges.push(m.badge); }
+    if (id === 'g100') {
+      var c = unlockCodex(state, 'hid_raid100');
+      if (c.ok) out.codex = 'hid_raid100';
+      if (at >= R.seolEvent.startAt && at < R.seolEvent.endAt) { p.raid.seolBadge = R.seolEvent.badge.id; out.badges.push(R.seolEvent.badge.id); }
+    }
+    return out;
+  }
+  function raidView(state, at) {
+    var R = DATA.raid;
+    at = num(at, 0);
+    var p = p1bPeek(state);
+    var wk = isoWeekKey(at);
+    var fresh = p.raid.week !== wk;
+    var dealt = fresh ? 0 : Math.max(0, Math.floor(num(p.raid.dealt, 0)));
+    var claimed = fresh ? [] : uniqAllowed(p.raid.claimed, PERSONAL_IDS);
+    var gclaimed = fresh ? [] : uniqAllowed(p.raid.gclaimed, GLOBAL_IDS);
+    var pm = pacemakerDealt(at);
+    var total = Math.min(R.hpWeekly, pm + dealt);
+    var pct = total / R.hpWeekly;
+    var info = windowInfo(at);
+    var winHits = (!fresh && String(p.raid.win) === String(info.idx)) ? clampInt(p.raid.winHits, 0, R.maxAssaultsPerWindow) : 0;
+    var lastHitAt = fresh ? 0 : num(p.raid.lastHitAt, 0);
+    var cdLeft = (info.open && winHits > 0) ? Math.max(0, lastHitAt + R.assaultCooldownMs - at) : 0;
+    var killed = total >= R.hpWeekly;
+    var canHit = true, reason = '';
+    if (killed) { canHit = false; reason = 'boss_down'; }
+    else if (!info.open) { canHit = false; reason = 'window_closed'; }
+    else if (winHits >= R.maxAssaultsPerWindow) { canHit = false; reason = 'window_limit'; }
+    else if (cdLeft > 0) { canHit = false; reason = 'cooldown'; }
+    var phase = phaseOf(pct);
+    var seolActive = at >= R.seolEvent.startAt && at < R.seolEvent.endAt;
+    var base = raidHitBase(state);
+    var rush = !killed && pct >= R.lastRush.fromPct;
+    var hitDmg = Math.min(R.maxHitDmg * R.lastRush.mult, Math.round(base * (rush ? R.lastRush.mult : 1) * (phase.mult || 1)));
+    var personal = R.personalMilestones.map(function (m) {
+      var reached = dealt >= m.at, cl = claimed.indexOf(m.id) >= 0;
+      return { id: m.id, at: m.at, saal: m.saal, reached: reached, claimed: cl, claimable: reached && !cl };
+    });
+    var global = R.globalMilestones.map(function (m) {
+      var reached = total * 100 >= m.pct * R.hpWeekly, cl = gclaimed.indexOf(m.id) >= 0;
+      return { id: m.id, pct: m.pct, saal: m.saal, badge: m.badge || '', reached: reached, claimed: cl, claimable: reached && dealt > 0 && !cl };
+    });
+    return {
+      week: wk, hpMax: R.hpWeekly, myDealt: dealt, pmDealt: pm, globalDealt: total, hpLeft: R.hpWeekly - total,
+      pct: pct, pct100: Math.floor(pct * 1000) / 10, phase: phase.id, phaseKey: phase.key, phaseName: phase.name, phaseTip: phase.tip,
+      killed: killed, windowsStarted: windowsStartedInWeek(at), weekWindowCount: R.windowsPerWeek,
+      window: { open: info.open, index: info.idx, startAt: info.start, endAt: info.end, leftMs: info.leftMs, nextAt: info.nextAt },
+      winHits: winHits, assaultsLeft: Math.max(0, R.maxAssaultsPerWindow - winHits), cooldownLeftMs: cdLeft,
+      canHit: canHit, reason: reason, hitDmg: hitDmg, rush: rush, hiddenCodexEarned: fresh ? false : p.codex.seen.indexOf('hid_raid100k') >= 0,
+      personal: personal, global: global, seolActive: seolActive,
+      skin: seolActive ? R.seolEvent.skin : null, badge: fresh ? '' : (p.raid.badge || ''),
+      pacemakerLabel: R.pacemaker.label, pacemakerShort: R.pacemaker.short
+    };
+  }
+
+  /* ========================================================================
+   * 7. 스토리 1화
+   * ====================================================================== */
+  function findChapter(id) {
+    for (var i = 0; i < DATA.story.chapters.length; i++) if (DATA.story.chapters[i].id === id) return DATA.story.chapters[i];
+    return null;
+  }
+  function claimStory(state, chapterId, choiceId) {
+    var ch = findChapter(chapterId);
+    if (!ch) return { ok: false, reason: 'unknown', ch: chapterId };
+    var p = p1bOf(state);
+    if (p.story.done.indexOf(ch.id) >= 0) return { ok: false, reason: 'already_done', ch: ch.id };
+    var choice = null;
+    for (var i = 0; i < ch.choices.length; i++) if (ch.choices[i].id === choiceId) choice = ch.choices[i];
+    if (!choice) return { ok: false, reason: 'bad_choice', ch: ch.id, choices: ch.choices.map(function (c) { return c.id; }) };
+    p.story.done.push(ch.id);
+    p.story.choices.push({ ch: ch.id, id: choice.id });
+    var out = { ok: true, ch: ch.id, choice: choice.id, saal: 0, gold: 0, piFam: 0, outcome: choice.outcome, codex: [], skipped: [] };
+    if (ch.reward && ch.reward.saal) out.saal = grantSaal(state, ch.reward.saal);
+    if (choice.reward) {
+      if (choice.reward.gold) {
+        if (typeof state.gold === 'number' && isFinite(state.gold)) { state.gold += choice.reward.gold; out.gold = choice.reward.gold; }
+        else out.skipped.push('gold');
+      }
+      if (choice.reward.piFam) {
+        if (state.pi && typeof state.pi === 'object') { state.pi.fam = Math.max(0, Math.round(num(state.pi.fam, 0))) + choice.reward.piFam; out.piFam = choice.reward.piFam; }
+        else out.skipped.push('piFam');
+      }
+    }
+    if (choice.codex) { var r = unlockCodex(state, choice.codex); if (r.ok) out.codex.push(choice.codex); }
+    if (ch.hiddenCodex) { var r2 = unlockCodex(state, ch.hiddenCodex); if (r2.ok) out.codex.push(ch.hiddenCodex); }
+    out.story = { done: p.story.done.slice(), choices: p.story.choices.map(function (c) { return { ch: c.ch, id: c.id }; }) };
+    return out;
+  }
+  function storyState(state) {
+    var p = p1bPeek(state);
+    return {
+      done: p.story.done.slice(), choices: p.story.choices.map(function (c) { return { ch: c.ch, id: c.id }; }),
+      chapters: DATA.story.chapters.map(function (ch) {
+        var pick = null;
+        p.story.choices.forEach(function (c) { if (c.ch === ch.id) pick = c.id; });
+        return { id: ch.id, ep: ch.ep, title: ch.title, done: p.story.done.indexOf(ch.id) >= 0, choice: pick };
+      })
+    };
+  }
+
+  /* ========================================================================
+   * 8. 일일 의뢰 3종
+   * ====================================================================== */
+  function errandDayReset(p, at) {
+    var dk = dayKeyKst(at);
+    if (p.errand.day !== dk) {
+      p.errand.day = dk;
+      ERRAND_IDS.forEach(function (id) { p.errand.prog[id] = 0; });
+      p.errand.claimed = [];
+      return true;
+    }
+    return false;
+  }
+  function errandAdd(state, id, n, at) {
+    var e = ERRAND[id];
+    if (!e) return { ok: false, reason: 'unknown', id: id };
+    if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time' };
+    var p = p1bOf(state);
+    errandDayReset(p, at);
+    var cur = clampInt(p.errand.prog[id], 0, e.need);
+    var claimed = p.errand.claimed.indexOf(id) >= 0;
+    if (claimed) return { ok: true, id: id, prog: cur, need: e.need, done: cur >= e.need, claimed: true, claimable: false, noop: true };
+    var add = Math.max(1, Math.floor(num(n, 1)));
+    var prog = Math.min(e.need, cur + add);
+    p.errand.prog[id] = prog;
+    return { ok: true, id: id, prog: prog, need: e.need, done: prog >= e.need, claimed: false, claimable: prog >= e.need };
+  }
+  function claimErrand(state, id, at) {
+    var e = ERRAND[id];
+    if (!e) return { ok: false, reason: 'unknown', id: id };
+    if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time' };
+    var p = p1bOf(state);
+    errandDayReset(p, at);
+    if (p.errand.claimed.indexOf(id) >= 0) return { ok: false, reason: 'already_claimed', id: id };
+    var prog = clampInt(p.errand.prog[id], 0, e.need);
+    if (prog < e.need) return { ok: false, reason: 'not_done', id: id, prog: prog, need: e.need };
+    p.errand.claimed.push(id);
+    var out = { ok: true, id: id, saal: 0, mats: {}, codex: [] };
+    Object.keys(e.reward).forEach(function (k) {
+      var v = e.reward[k];
+      if (k === 'saal') out.saal = grantSaal(state, v);
+      else {
+        var r = matGain(state, k, v, at);
+        if (r.ok) { out.mats[k] = r.got; if (r.codex && r.codex.ok) out.codex.push(r.codex.id); }
+      }
+    });
+    return out;
+  }
+  function errandState(state, at) {
+    at = num(at, 0);
+    var p = p1bPeek(state);
+    var fresh = p.errand.day !== dayKeyKst(at);
+    return DATA.errands.map(function (e) {
+      var prog = fresh ? 0 : clampInt(p.errand.prog[e.id], 0, e.need);
+      var claimed = fresh ? false : p.errand.claimed.indexOf(e.id) >= 0;
+      return { id: e.id, npc: e.npc, task: e.task, need: e.need, reward: e.reward, icon: e.icon, prog: prog, done: prog >= e.need, claimed: claimed, claimable: prog >= e.need && !claimed };
+    });
+  }
+
+  /* ========================================================================
+   * 9. 쌀알 교환소 (게임 내 전용 6종 · 현금/양도/환급 0 · 잔액 음수 차단)
+   * ====================================================================== */
+  function exchangeRice(state, id, at) {
+    var item = EXCH[id];
+    if (!item) return { ok: false, reason: 'unknown', id: id };
+    if (typeof at !== 'number' || !isFinite(at)) return { ok: false, reason: 'no_time' };
+    var p = p1bOf(state);
+    if (!state.p1 || typeof state.p1 !== 'object') state.p1 = { saal: 0 };
+    var saal = Math.floor(num(state.p1.saal, 0));
+    if (!(saal > 0)) saal = 0;
+    state.p1.saal = saal;                              /* 음수 잔액 → 0 교정 */
+    if (item.limit.kind === 'once' && p.ex.owned.indexOf(id) >= 0) return { ok: false, reason: 'already_owned', id: id };
+    if (item.limit.kind === 'daily') {
+      var dk = dayKeyKst(at);
+      if (p.ex.day !== dk) { p.ex.day = dk; p.ex.counts = {}; }
+      var used = Math.floor(num(p.ex.counts[id], 0));
+      if (used >= item.limit.n) return { ok: false, reason: 'daily_limit', id: id, limit: item.limit.n, used: used };
+    }
+    if (saal < item.cost) return { ok: false, reason: 'insufficient_saal', id: id, need: item.cost, have: saal };
+    state.p1.saal = saal - item.cost;
+    if (state.p1.saal < 0) state.p1.saal = 0;          /* 이중 방어 */
+    p.ex.spent = Math.floor(num(p.ex.spent, 0)) + item.cost;
+    if (item.limit.kind === 'once') p.ex.owned.push(id);
+    else p.ex.counts[id] = Math.floor(num(p.ex.counts[id], 0)) + 1;
+    var eff = item.effect || {};
+    var out = { ok: true, id: id, cost: item.cost, saal: state.p1.saal, effect: eff, applied: null };
+    if (eff.kind === 'boost_news') {
+      var base = Math.max(num(p.ex.boostUntil, 0), at);
+      p.ex.boostUntil = base + eff.ms;
+      out.applied = { kind: 'boost_news', boostUntil: p.ex.boostUntil };
+    } else if (eff.kind === 'coupon_freeGacha') {
+      if (!state.coupons || typeof state.coupons !== 'object') state.coupons = { upOff: 0, freeGacha: 0 };
+      state.coupons.freeGacha = Math.max(0, Math.floor(num(state.coupons.freeGacha, 0))) + eff.n;
+      out.applied = { kind: 'coupon_freeGacha', freeGacha: state.coupons.freeGacha };
+    } else if (eff.kind === 'cosmetic') {
+      p.ex.cosmetics[eff.slot] = eff.id;
+      out.applied = { kind: 'cosmetic', slot: eff.slot, id: eff.id };
+    }
+    return out;
+  }
+  function exchangeState(state, at) {
+    at = num(at, 0);
+    var p = p1bPeek(state);
+    var dayFresh = p.ex.day !== dayKeyKst(at);
+    var saal = Math.max(0, Math.floor(num(state && state.p1 ? state.p1.saal : 0, 0)));
+    return DATA.exchange.map(function (it) {
+      var owned = p.ex.owned.indexOf(it.id) >= 0;
+      var used = (it.limit.kind === 'daily' && !dayFresh) ? Math.floor(num(p.ex.counts[it.id], 0)) : 0;
+      var left = it.limit.kind === 'daily' ? Math.max(0, it.limit.n - used) : (owned ? 0 : 1);
+      var reason = '', canBuy = true;
+      if (it.limit.kind === 'once' && owned) { canBuy = false; reason = 'already_owned'; }
+      else if (it.limit.kind === 'daily' && left <= 0) { canBuy = false; reason = 'daily_limit'; }
+      else if (saal < it.cost) { canBuy = false; reason = 'insufficient_saal'; }
+      return { id: it.id, cost: it.cost, limit: it.limit, owned: owned, used: used, left: left, canBuy: canBuy, reason: reason, name: it.name, desc: it.desc, icon: it.icon, rarity: it.rarity, effect: it.effect };
+    });
+  }
+
+  /* ========================================================================
+   * 10. 공개 내보내기
+   * ====================================================================== */
+  return {
+    VERSION: VERSION, DATA: DATA,
+    /* 시간 */
+    dayKeyKst: dayKeyKst, weekStartAt: weekStartAt, isoWeekKey: isoWeekKey, windowInfo: windowInfo, windowsStartedInWeek: windowsStartedInWeek,
+    /* 상태 */
+    defaultP1B: defaultP1B, normalizeP1B: normalizeP1B,
+    /* 텍스트 */
+    tx: tx, t: t, setLang: setLang, getLang: getLang, rewardText: rewardText,
+    /* 훅 */
+    setHooks: setHooks, grantSaal: grantSaal,
+    /* 조회 */
+    recipeById: function (id) { return RECIPE[id] || null; }, setById: function (id) { return SET[id] || null; },
+    codexById: function (id) { return CODEX[id] || null; }, matById: function (id) { return MAT[id] || null; },
+    exchangeById: function (id) { return EXCH[id] || null; }, errandById: function (id) { return ERRAND[id] || null; },
+    /* 제작·장비 */
+    matCount: matCount, matGain: matGain, canCraft: canCraft, craftItem: craftItem, equipItem: equipItem,
+    gearEffects: gearEffects, activeSets: activeSets, bonuses: bonuses,
+    /* 도감 */
+    unlockCodex: unlockCodex, codexPassive: codexPassive, codexProgress: codexProgress,
+    /* 레이드 */
+    pacemakerDealt: pacemakerDealt, pmTotalForWeek: function (weekKey) { return pmTotal(weekKey); }, phaseOf: function (pct) { return phaseOf(pct); },
+    raidHitBase: raidHitBase, hitRaidBoss: hitRaidBoss, claimRaidReward: claimRaidReward, raidView: raidView,
+    /* 스토리·의뢰 */
+    claimStory: claimStory, storyState: storyState,
+    errandAdd: errandAdd, claimErrand: claimErrand, errandState: errandState,
+    /* 교환소 */
+    exchangeRice: exchangeRice, exchangeState: exchangeState
+  };
+});
+</script>
 <script>/* ============================================================
    메타버스 쌀먹 타이쿤 — i18n (KR / EN / JP) + 테마(스킨) 정의
    ============================================================ */
@@ -3553,6 +4987,10 @@ const UIK = (function () {
 })();
 
 /* ============================================================
+   메타버스 쌀먹 타이쿤 v2.5 — game.js + P1-B 통합 (2027-01-01)
+   · P1-B 독립 모듈 통합: 제작 12 · 도감 48 · 주간 협동 레이드 「황금 골렘」 · 스토리 1화 · 일일 의뢰 3 · 쌀알 교환소 6
+   · P1-B 장비·세트·도감 보너스 13키를 게임 수치에 실제 배선 · 교환소 「속보 부스트」 15분 골드 ×2 배선 · 쌀알 원장 동기화
+   ---------- v2 (기존 헤더) ----------
    메타버스 쌀먹 타이쿤 v2 — game.js
    전면 Canvas 픽셀아트 리빌딩 · 100% Canvas HUD(HTML UI 금지)
    · 대장 스타일 패시브 · 파이 패밀리어 · 멀티버스 허브
@@ -4244,10 +5682,11 @@ function ndSettle(early){
   const comboBefore = p1.nd.combo || 0;
   const comboMult = 1 + Math.min(comboBefore, 10) * 0.1;
   const base = dirOK ? 100 : 0;
+  const _p1b = p1bB();   // v2.5: P1-B 속보 점수 +% · 특종 보너스 +% · 수확 타이밍 +%
   const magB = dirOK ? Math.min(80, Math.round(mag * 8)) : 0;
-  const earlyB = dirOK ? Math.round((10 - tExit) * 4) : 0;
-  const typB = (dirOK && mag >= 7) ? 50 : 0;
-  const score = dirOK ? Math.round((base + magB + earlyB + typB) * comboMult) : ND_SKIP_ADD;
+  const earlyB = dirOK ? Math.round(Math.round((10 - tExit) * 4) * (1 + ((_p1b && _p1b.harvestTiming) || 0))) : 0;
+  const typB = (dirOK && mag >= 7) ? Math.round(50 * (1 + ((_p1b && _p1b.scoopBonus) || 0))) : 0;
+  const score = dirOK ? Math.round((base + magB + earlyB + typB) * (1 + ((_p1b && _p1b.newsScore) || 0)) * comboMult) : ND_SKIP_ADD;
   const comboAfter = dirOK ? Math.min(10, comboBefore + 1) : 0;
   p1.nd.combo = comboAfter;
   if (dirOK){ addSeasonPts(6, true); if (comboAfter >= 2) offerRequest('fee'); }
@@ -4282,6 +5721,7 @@ function ndSettle(early){
     comboBefore, comboAfter, comboMult, score, saalGain, milestone, milestoneGain, stakeEff, stakePay, misDone
   };
   nd.st = 'result'; nd.left = 1.8;
+  p1bOnNewsDuel(nd.result);
   // 결과 파티클 · 숫자 팝업 · 스낵바 피드백
   if (dirOK){
     sfx.play('fanfare');
@@ -4361,7 +5801,8 @@ function defaultState(){
     permaGold: 0,
     rankLastPost: 0,
     p1: defaultP1(),
-    p2: defaultP2()
+    p2: defaultP2(),
+    p1b: P1B.defaultP1B()
   };
 }
 let state = defaultState();
@@ -4392,6 +5833,7 @@ function applyLoadedData(d){
   if (typeof state.invested !== 'number') state.invested = 0;
   state.p1 = normalizeP1(d.p1);
   state.p2 = normalizeP2(d.p2);
+  state.p1b = P1B.normalizeP1B(d.p1b);
   if (typeof state.autoFarm !== 'boolean') state.autoFarm = false;
   return state;
 }
@@ -4681,16 +6123,16 @@ function piLv(){ return BC.piLevelFromFam(state.pi.fam); }
 function gachaOwned(id){ return state.gacha.owned.includes(id); }
 function hasCostume(){ return !!state.costume || gachaOwned('ssr_master'); }
 function styleMods(){ return B.styles[state.style] || B.styles.miner; }
-function feeOf(key){ if (feeWaived()) return 0; return BC.feeOf(key, passives().fee + regressBonus().fee, state.style); }
+function feeOf(key){ if (feeWaived()) return 0; const f = BC.feeOf(key, passives().fee + regressBonus().fee, state.style); const _b = p1bB(); if (!_b || !_b.tradeFeePp) return f; return Math.max((_b.feeFloorPct || 2) / 100, Math.min(f, f + _b.tradeFeePp / 100)); }   // v2.5: P1-B 거래 수수료 −%p (하한 2%)
 function feePct(key){ return Math.round(feeOf(key) * 100); }
-function pickDmg(){ return BC.pickDamage(state.up.pick, state.style); }
+function pickDmg(){ const _b = p1bB(); return BC.pickDamage(state.up.pick, state.style) * (1 + ((_b && _b.pickDmg) || 0)); }   // v2.5: P1-B 곡괭이 피해 +%
 function syn(){ return BC.synergy(state.up, piLv()); }
 function prestigePct(){ return (state.prestige ? state.prestige.points : 0) * 2.5; }
 function critMult(){ return BC.critMult(state.up.crit) + syn().critMult; }
-function critChance(){ return Math.min(B.crit.maxChance, BC.critChance(state.up.crit, combo, passives().crit + regressBonus().crit, state.style, piLv()) + syn().critChance); }
+function critChance(){ return Math.min(B.crit.maxChance, BC.critChance(state.up.crit, combo, passives().crit + regressBonus().crit, state.style, piLv()) + syn().critChance + ((p1bB() || {}).critPp || 0) / 100); }   // v2.5: P1-B 크리 +%p
 function autoCritChance(){
   const st = styleMods();
-  return Math.min(B.crit.maxChance, 0.04 + 0.02 * (state.up.bot || 0) + (passives().crit + regressBonus().crit) / 100 + st.critBonus + piLv() * B.pi.critPerLv + syn().critChance);
+  return Math.min(B.crit.maxChance, 0.04 + 0.02 * (state.up.bot || 0) + (passives().crit + regressBonus().crit) / 100 + st.critBonus + piLv() * B.pi.critPerLv + syn().critChance + ((p1bB() || {}).critPp || 0) / 100);   // v2.5: P1-B 크리 +%p
 }
 function goldMult(kind){
   let m = BC.goldMult(state.up.luck, passives().gold + regressBonus().gold, state.style, piLv(), kind || 'base');
@@ -4699,6 +6141,8 @@ function goldMult(kind){
   m *= (1 + (state.permaGold || 0) * 0.02);                          // 별똥별 소원 영구 스택
   if (kind === 'node' && goldRushT > 0) m *= goldRushMult;           // 골드 러시 (이벤트 ×2.5 / 회귀 해금 ×1.5)
   if (kind === 'node' && boostActive()) m *= 2;                      // v2.4 스타터 응원팩 30분 부스터 ×2
+  { const _b = p1bB(); if (_b && _b.allGold) m *= (1 + _b.allGold); }   // v2.5: P1-B 전체 골드 +%
+  if (p1bNewsBoostLeft() > 0) m *= 2;                                // v2.5: P1-B 교환소 「속보 부스트」 15분 골드 ×2
   return m;
 }
 function harvestMult(){ return BC.harvestMult(passives().harvest + regressBonus().harvest, state.style, piLv()); }
@@ -4716,9 +6160,12 @@ function updateNetWorth(){
 }
 function addFam(n){
   refreshPiDay();
-  const cap = B.pi.dailyCap;
+  const _b = p1bB();                                              // v2.5: P1-B 파이 일일 상한 · 친숙도 +%
+  const cap = B.pi.dailyCap + ((_b && _b.piDailyCap) || 0);
   const room = Math.max(0, cap - (state.pi.today || 0));
-  const add = Math.min(room, n);
+  let _gain = n;
+  if (_b && _b.piFam > 0){ p1bFamCarry += n * _b.piFam; const _ex = Math.floor(p1bFamCarry + 1e-9); if (_ex > 0){ p1bFamCarry -= _ex; _gain += _ex; } }
+  const add = Math.min(room, _gain);
   if (add <= 0) return 0;
   state.pi.today += add; state.pi.fam += add; saveState();
   return add;
@@ -4727,6 +6174,7 @@ function petPi(){
   refreshPiDay();
   if (clock - state.pi.petAt < 2.2){ toast(t('piPetWait'), 900); sfx.play('err'); return; }
   const got = addFam(B.pi.dailyPet);
+  if (got > 0) p1bOnPet();
   state.pi.petAt = clock;
   if (got > 0){
     toast(t('piPetDone', { n: got }), 1300);
@@ -5143,7 +6591,7 @@ function breakNode(n, isAuto, crit, bonusMult){
   // 손맛 콤보: 수동 파괴는 게이지 배율 100%, 자동 파괴는 35%만 반영 (능동 플레이 보상)
   const comboM = isAuto ? 1 + (BC.manualComboMult(gauge) - 1) * 0.35 : BC.manualComboMult(gauge);
   const critM = crit ? (1 + syn().critGold) : 1;
-  const drops = BC.nodeDrops(n.kind, Math.random, goldMult('node') * comboM * critM * (bonusMult || 1));
+  const _p1b = p1bB(); const drops = BC.nodeDrops(n.kind, Math.random, goldMult('node') * comboM * critM * (bonusMult || 1) * (1 + ((_p1b && _p1b.nodeGold) || 0)));   // v2.5: P1-B 노드 골드 +%
   drops.gold = Math.max(1, Math.round(drops.gold));
   state.gold += drops.gold;
   if (drops.ore) state.inv.ore += drops.ore;
@@ -5168,7 +6616,8 @@ function breakNode(n, isAuto, crit, bonusMult){
 }
 function harvestPlot(p, crit){
   const c = CROPS[p.crop];
-  const qty = BC.harvestQty(p.crop, Math.random, harvestMult(), crit);
+  let qty = BC.harvestQty(p.crop, Math.random, harvestMult(), crit);
+  { const _b = p1bB(); if (_b && _b.harvestYield) qty = Math.max(1, Math.round(qty * (1 + _b.harvestYield))); }   // v2.5: P1-B 수확량 +%
   state.inv[p.crop] += qty;
   p.ripe = false; p.t = c.grow; p.pop = 0.25;
   addParticles(p.x, p.y - 4, crit ? 22 : 11, crit ? '#ffd35c' : '#9be08a', crit ? 200 : 130, 4);
@@ -5177,6 +6626,7 @@ function harvestPlot(p, crit){
   shake(crit ? 5 : 2); hitstop = crit ? 0.035 : 0.012;
   sfx.play(crit ? 'crit' : 'harvest', { combo });
   addFam(B.pi.perHarvest);
+  p1bOnHarvest(p.crop, qty);
   updateNetWorth(); saveState();
 }
 function spawnBoss(){
@@ -5192,6 +6642,7 @@ function killBoss(){
   sfx.setBoss(false);
   const gold = Math.round((B.boss.goldBase + B.boss.goldPerPick * (state.up.pick || 0)) * goldMult('node') * (B.tuning.bossGoldMult || 1) * bossBonusMult);
   state.gold += gold; state.inv.gem += B.boss.gem;
+  p1bOnBoss();
   addParticles(b.x, b.y - 20, 56, '#ff6b7f', 320, 6);
   addParticles(b.x, b.y - 20, 34, '#ffd35c', 260, 5);
   addRing(b.x, b.y - 10, '#ffd35c', 140, 6, 0.55);
@@ -6519,6 +7970,7 @@ function claimableCount(){
   }).length;
   if (dailyReady()) n++;
   n += p1ClaimableCount();
+  n += p1bClaimable();   // v2.5: P1-B 의뢰·황금 골렘 보상 받기 대기
   return n;
 }
 function drawTabs(){
@@ -6623,6 +8075,598 @@ function drawNewsDuel(){
 }
 
 /* ---------- P1 패널: 일일 미션 3종 · 3/3 상자 · 7일 출석 · 속보 승부 퀵 트리거 ---------- */
+/* ============================================================================
+ * p1b_glue.js — P1-B 글루(UI · 이벤트 훅) v1.0.0
+ * ----------------------------------------------------------------------------
+ * 붙이는 위치: 게임 본체 <script> IIFE 내부 — `function drawP1Section(y){` 바로 앞 (같은 스코프)
+ *   · 여기서 쓰는 것: state · lang · theme · ctx · VC · LY · UIK · ART · modal · openModal · closeModal
+ *     toast · sfx · wrapText · wrapLines · modalBox · drawModalBase · beginModalContent · endModalContent
+ *     fmt · saveState · openModal  (전부 v2.4 본체에 이미 있는 것 — 새 의존성 0)
+ *   · 전역 P1B_DATA / P1B 는 앞선 <script> 두 개(p1b_data.js · p1b_engine.js)가 제공
+ * UI: 퀘스트 패널 상단 카드 1개(drawP1BSection) → 모달 'p1b' (탭 5: 제작·도감·레이드·스토리·교환소)
+ * 이벤트 훅: p1bOnHarvest / p1bOnPet / p1bOnBoss / p1bOnNewsDuel  (각각 앵커 1줄씩)
+ * ========================================================================== */
+
+var p1bUi = { tab: 'craft', reading: false, stage: 'cut', cut: 0, outcome: null };
+var p1bTickAcc = 0, p1bWinWasOpen = false, p1bWinInit = false;
+var P1B_TABS = [['craft', 'p1bTabCraft'], ['codex', 'p1bTabCodex'], ['raid', 'p1bTabRaid'], ['story', 'p1bTabStory'], ['ex', 'p1bTabEx']];
+
+/* ============================================================
+   v2.5 통합 배선 — P1-B 장비·세트·도감 보너스(P1B.bonuses)를 실제 게임 수치에 반영
+   · 전부 상한 클램프가 끝난 무료 수치(최대: 곡괭이 +25% · 속보 +45% · 성장 −30% · 수확 +19% · 노드 골드 +20% · 레이드 +30% · 전체 골드 +7%)
+   · 유료 경로 0 · 실패해도 0으로 안전(게임 흐름 무영향)
+   ========================================================== */
+function p1bB(){
+  try { return (typeof P1B !== 'undefined' && state && state.p1b) ? P1B.bonuses(state) : null; }
+  catch (e) { return null; }
+}
+var p1bFamCarry = 0;   // 파이 친숙도 +% 의 1 미만 소수 누적(세션 내) — 소수 보너스도 합산해 실제 반영
+function p1bGrowSpeedMult(){ const b = p1bB(); const g = (b && b.growTime) || 0; return (g < 0 && g > -0.9) ? 1 / (1 + g) : 1; }
+function p1bNewsBoostLeft(){ try { const u = (state.p1b && state.p1b.ex) ? state.p1b.ex.boostUntil : 0; return Math.max(0, (u || 0) - Date.now()); } catch (e) { return 0; } }
+function p1bClaimable(){
+  try {
+    if (typeof P1B === 'undefined' || !state.p1b) return 0;
+    const now = Date.now(); let n = 0;
+    const rv = P1B.raidView(state, now);
+    for (let i = 0; i < rv.personal.length; i++) if (rv.personal[i].claimable) n++;
+    for (let i = 0; i < rv.global.length; i++) if (rv.global[i].claimable) n++;
+    const er = P1B.errandState(state, now);
+    for (let i = 0; i < er.length; i++) if (er[i].claimable) n++;
+    return n;
+  } catch (e) { return 0; }
+}
+function p1bLedgerSync(n){
+  try {
+    n = Math.max(0, Math.round(n || 0)); if (!n) return;
+    p1DailyCheck();
+    state.p1.saalToday = (state.p1.saalToday || 0) + n;   // v2.4 쌀알 원장의 '오늘 획득' 추적 필드와 동기화(잔액·누적은 grantSaal 이 이미 갱신)
+  } catch (e) {}
+}
+
+function p1bSyncLang(){ P1B.setLang(lang); }
+function p1bTx(tr){ return P1B.tx(tr, lang); }
+function p1bT(key, params){ return P1B.t(key, params, lang); }
+function p1bNow(){ return Date.now(); }
+function p1bClockKst(at){
+  const d = new Date(at + 9 * 3600000), h = d.getUTCHours(), m = d.getUTCMinutes();
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+}
+function p1bCountdown(ms){
+  ms = Math.max(0, ms); const s = Math.ceil(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  if (h > 0) return h + ':' + (m < 10 ? '0' : '') + m + ':' + (ss < 10 ? '0' : '') + ss;
+  return m + ':' + (ss < 10 ? '0' : '') + ss;
+}
+function p1bMatName(id){ const m = P1B.matById(id); return m ? p1bTx(m.name) : id; }
+function p1bNeedText(r){
+  const parts = [];
+  if (r.needItem){ const b = P1B.recipeById(r.needItem); if (b) parts.push(p1bTx(b.name) + ' 1'); }
+  const ks = Object.keys(r.need);
+  for (let i = 0; i < ks.length; i++) parts.push(p1bMatName(ks[i]) + ' ' + r.need[ks[i]]);
+  return parts.join(' · ');
+}
+function p1bLackText(state, r){
+  const out = [];
+  if (r.needItem && state.p1b.craft.built.indexOf(r.needItem) < 0){ const b = P1B.recipeById(r.needItem); out.push(p1bT('p1bToastNeedItem', { n: b ? p1bTx(b.name) : r.needItem })); }
+  else {
+    const ks = Object.keys(r.need);
+    for (let i = 0; i < ks.length; i++){ const have = P1B.matCount(state, ks[i]); if (have < r.need[ks[i]]) out.push(p1bMatName(ks[i]) + ' ' + (r.need[ks[i]] - have)); }
+  }
+  return out.length ? p1bT('p1bLack', { n: out.join(' · ') }) : '';
+}
+function p1bRarityCol(r){ return RARITY_COL[r] || '#9fb0cc'; }
+
+/* ---------- 상점/레이드 등 쌀알 지급 훅: v2.4 서포터 +20%를 그대로 존중 ---------- */
+function p1bHooksInit(){
+  try { P1B.setHooks({ saalBonus: (n) => saalBonus(n) }); } catch (e) {}
+}
+
+/* ============================================================
+   이벤트 훅 (게임 본체 앵커 4곳에서 호출 · 실패해도 게임 흐름 무영향)
+   ========================================================== */
+function p1bOnHarvest(crop, qty){
+  try {
+    p1bSyncLang(); p1bHooksInit();
+    const now = p1bNow();
+    if (Math.random() < 0.25) P1B.matGain(state, 'straw', 1, now);
+    // 고블린 상인 의뢰: 수확한 작물을 하루 5개까지 자동 납품
+    const er = P1B.errandState(state, now).filter((x) => x.id === 'er_merchant')[0];
+    if (er && !er.done && !er.claimed){
+      const take = Math.min(er.need - er.prog, Math.max(0, Math.floor(state.inv[crop] || 0)));
+      if (take > 0){ state.inv[crop] -= take; P1B.errandAdd(state, 'er_merchant', take, now); }
+    }
+    saveState();
+  } catch (e) {}
+}
+function p1bOnPet(){
+  try {
+    const now = p1bNow();
+    P1B.matGain(state, 'fur', 2, now);
+    P1B.errandAdd(state, 'er_pi', 1, now);
+    saveState();
+  } catch (e) {}
+}
+function p1bOnBoss(){
+  try { P1B.matGain(state, 'shard', 1, p1bNow()); saveState(); } catch (e) {}
+}
+function p1bOnNewsDuel(res){
+  try {
+    if (!res) return;
+    const now = p1bNow();
+    const n = res.dirOK ? (res.special ? 4 : 2) : 1;
+    P1B.matGain(state, 'clip', n, now);
+    P1B.errandAdd(state, 'er_reporter', 1, now);
+    if (res.special && res.cardKey){ const hid = 'hl_' + res.cardKey; if (P1B.codexById(hid)) P1B.unlockCodex(state, hid); }
+    const combo = (state.p1 && state.p1.nd) ? (state.p1.nd.combo || 0) : 0;
+    if (combo >= 5) P1B.unlockCodex(state, 'hid_streak5');
+    if (combo >= 10) P1B.unlockCodex(state, 'hid_streak10');
+    saveState();
+  } catch (e) {}
+}
+
+/* ============================================================
+   행동(버튼 핸들러)
+   ========================================================== */
+function p1bDoCraft(id){
+  sfx.ensure();
+  const r = P1B.craftItem(state, id);
+  const rec = P1B.recipeById(id);
+  if (!r.ok){
+    sfx.play('err');
+    if (r.reason === 'already_owned') toast(p1bT('p1bToastAlreadyOwned'), 1400);
+    else if (r.reason === 'missing_item'){ const b = P1B.recipeById(r.item); toast(p1bT('p1bToastNeedItem', { n: b ? p1bTx(b.name) : r.item }), 1500); }
+    else toast(p1bT('p1bToastInsufficient'), 1400);
+    return;
+  }
+  sfx.play('upgrade');
+  toast(p1bT('p1bToastCrafted', { n: p1bTx(rec.name) }), 1500);
+  if (r.sets && r.sets.length){
+    const st = P1B.setById(r.sets[0]);
+    if (st) setTimeout(() => { try { toast(p1bT('p1bToastSetOn', { n: p1bTx(st.name) }), 1600); } catch (e) {} }, 900);
+  }
+  saveState();
+}
+function p1bDoEquip(id){
+  sfx.ensure();
+  const r = P1B.equipItem(state, id);
+  if (!r.ok){ sfx.play('err'); return; }
+  sfx.play('click');
+  const rec = P1B.recipeById(id);
+  toast(p1bT('p1bToastEquip', { n: p1bTx(rec.name) }), 1300);
+  saveState();
+}
+function p1bDoHit(){
+  sfx.ensure();
+  const now = p1bNow();
+  const r = P1B.hitRaidBoss(state, { at: now });
+  if (!r.ok){ sfx.play('err'); if (r.reason === 'window_closed') toast(p1bT('p1bRaidNext', { t: p1bCountdown(r.nextAt - now) }), 1500); return; }
+  sfx.play('crit');
+  toast(p1bT('p1bToastRaidHit', { n: fmt(r.dmg), d: fmt(r.dealt) }), 1500);
+  if (r.killedNow){ sfx.play('bossDown'); setTimeout(() => { try { toast(p1bT('p1bRaidBossDown'), 2200); } catch (e) {} }, 700); }
+  saveState();
+}
+function p1bDoRaidClaim(kind, id){
+  sfx.ensure();
+  const now = p1bNow();
+  const r = P1B.claimRaidReward(state, kind, id, now);
+  if (!r.ok){ sfx.play('err'); return; }
+  sfx.play('coinChime');
+  toast(p1bT('p1bToastRaidClaim', { n: r.saal }), 1600);
+  p1bLedgerSync(r.saal);
+  if (r.badges && r.badges.length) setTimeout(() => { try { toast(p1bT('p1bRaidSeolBadge'), 1800); } catch (e) {} }, 900);
+  saveState();
+}
+function p1bDoEx(id){
+  sfx.ensure();
+  const now = p1bNow();
+  const r = P1B.exchangeRice(state, id, now);
+  const it = P1B.exchangeById(id);
+  if (!r.ok){
+    sfx.play('err');
+    if (r.reason === 'insufficient_saal') toast(p1bT('p1bToastExNoSaal'), 1400);
+    else if (r.reason === 'daily_limit') toast(p1bT('p1bToastExLimit'), 1400);
+    return;
+  }
+  sfx.play('buy');
+  toast(p1bT('p1bToastEx', { n: p1bTx(it.name) }), 1600);
+  saveState();
+}
+function p1bDoStory(choiceId){
+  sfx.ensure();
+  const r = P1B.claimStory(state, 'ch1', choiceId);
+  if (!r.ok){ sfx.play('err'); return; }
+  p1bUi.stage = 'done'; p1bUi.outcome = r;
+  sfx.play('fanfare');
+  toast(p1bT('p1bToastStory', { n: r.saal }), 1800);
+  p1bLedgerSync(r.saal);
+  saveState();
+}
+function p1bDoErrand(id){
+  sfx.ensure();
+  const now = p1bNow();
+  const er = P1B.errandById(id);
+  const r = P1B.claimErrand(state, id, now);
+  if (!r.ok){ sfx.play('err'); return; }
+  sfx.play('quest');
+  toast(p1bT('p1bToastErrand', { n: P1B.rewardText(er.reward, lang) }), 1800);
+  p1bLedgerSync(r.saal);
+  saveState();
+}
+
+/* ============================================================
+   퀘스트 패널 상단 카드 (drawQuestPanel → drawP1Section 다음에 호출)
+   ========================================================== */
+function drawP1BSection(y){
+  p1bSyncLang();
+  const p = LY.panel, pad = 8, iw = p.w - pad * 2, x0 = p.x + pad;
+  const st = P1B.codexProgress(state);
+  const rv = P1B.raidView(state, p1bNow());
+  const cardH = 26 + 44 + 8;
+  UIK.panel(ctx, x0, y, iw, cardH, { fill: 'rgba(20,26,52,.94)', border: 'rgba(140,170,235,.45)', radius: 8, shadow: false });
+  UIK.icon(ctx, ART.icon('quest', theme), x0 + 5, y + 4, 16);
+  UIK.text(ctx, p1bT('p1bTitle'), x0 + 25, y + 12.5, { size: 10.5, weight: '900', color: '#ffd35c', maxW: Math.max(60, iw - 25 - 96) });
+  UIK.text(ctx, p1bT('p1bCodexCount', { n: st.count, t: st.total }), x0 + iw - 8, y + 12.5, { size: 9.5, weight: '800', color: '#ffeeaa', align: 'right', maxW: 90 });
+  const hot = rv.window.open && rv.canHit;
+  UIK.button(ctx, 'p1bOpen', x0 + 8, y + 24, iw - 16, 44, {
+    label: p1bT('p1bOpen') + ' (' + st.count + '/' + st.total + ')' + (hot ? ' · ' + p1bT('p1bRaidHit') : ''),
+    size: 10, weight: '900', active: hot,
+    fill: hot ? 'rgba(70,54,14,.96)' : 'rgba(30,40,74,.95)', accent: '#ffc84a',
+    border: hot ? 'rgba(255,200,74,.85)' : 'rgba(110,135,190,.5)', textColor: hot ? '#ffe58a' : '#cdd8f2', padX: 4, radius: 7,
+    onClick: () => { sfx.ensure(); sfx.play('click'); openModal('p1b'); }
+  });
+  return y + cardH + 6;
+}
+
+/* ============================================================
+   모달 'p1b' — 탭 5
+   ========================================================== */
+function drawP1BModal(){
+  p1bSyncLang();
+  const box = modalBox(VC === 'desktop' ? 460 : 372, VC === 'desktop' ? 560 : 500);
+  drawModalBase(box, p1bT('p1bTitle'), p1bT('p1bSub'));
+  const S = beginModalContent(box, 'p1b');
+  let y = S.y;
+  const pad = 12, iw = box.w - pad * 2, x0 = box.x + pad;
+  // 탭 5개 (44px 히트)
+  const gap = 3, tw = Math.floor((iw - gap * 4) / 5);
+  for (let i = 0; i < P1B_TABS.length; i++){
+    const tb = P1B_TABS[i], tx = x0 + i * (tw + gap), on = p1bUi.tab === tb[0];
+    UIK.button(ctx, 'p1bTab:' + tb[0], tx, y, tw, 44, {
+      label: p1bT(tb[1]), size: 9.5, weight: '900', active: on,
+      fill: on ? 'rgba(70,54,14,.96)' : 'rgba(24,32,60,.95)', accent: '#ffc84a',
+      border: on ? 'rgba(255,200,74,.85)' : 'rgba(110,135,190,.45)', textColor: on ? '#ffe58a' : '#b8c6e6', padX: 2, radius: 7,
+      onClick: () => { p1bUi.tab = tb[0]; sfx.play('click'); }
+    });
+  }
+  y += 44 + 8;
+  if (p1bUi.tab === 'craft') y = p1bDrawCraft(y, x0, iw);
+  else if (p1bUi.tab === 'codex') y = p1bDrawCodex(y, x0, iw);
+  else if (p1bUi.tab === 'raid') y = p1bDrawRaid(y, x0, iw);
+  else if (p1bUi.tab === 'story') y = p1bDrawStory(y, x0, iw);
+  else y = p1bDrawEx(y, x0, iw);
+  y += 4;
+  UIK.button(ctx, 'p1bClose2', x0, y, iw, 44, {
+    label: p1bT('p1bClose'), size: 10.5, weight: '800', fill: 'rgba(24,32,60,.95)', border: 'rgba(130,155,210,.5)',
+    textColor: '#cdd8f2', padX: 6, radius: 8, onClick: closeModal
+  });
+  y += 50;
+  endModalContent(box, 'p1b', y);
+}
+
+/* ---------- 제작 탭 ---------- */
+function p1bDrawCraft(y, x0, iw){
+  p1bHooksInit();
+  const P = P1B.DATA;
+  // 장착 슬롯 3칸
+  const sw = Math.floor((iw - 8) / 3), sh = 44;
+  for (let i = 0; i < P.slots.length; i++){
+    const sl = P.slots[i], id = state.p1b.craft.slots[sl], rec = id ? P1B.recipeById(id) : null;
+    const sx = x0 + i * (sw + 4);
+    UIK.panel(ctx, sx, y, sw, sh, { fill: rec ? 'rgba(46,34,10,.92)' : 'rgba(18,24,44,.8)', border: rec ? 'rgba(255,200,74,.6)' : 'rgba(90,110,160,.4)', radius: 7, shadow: false });
+    UIK.text(ctx, p1bTx(P.slotName[sl]), sx + sw / 2, y + 11, { size: 9.5, weight: '800', color: '#9fb0d4', align: 'center', maxW: sw - 6 });
+    UIK.text(ctx, rec ? p1bTx(rec.name) : '—', sx + sw / 2, y + 29, { size: 9.5, weight: '900', color: rec ? '#ffe58a' : '#6f7f9f', align: 'center', maxW: sw - 6 });
+  }
+  y += sh + 6;
+  // 세트 4종 상태
+  const act = P1B.activeSets(state);
+  const setTxt = P.sets.map((s) => (act.indexOf(s.id) >= 0 ? '★' : '·') + p1bTx(s.name)).join('  ');
+  y += wrapText(ctx, setTxt, x0, y, iw, 9.5, act.length ? '#8df0b4' : '#8fa2c8', 2, { weight: '800', lineH: 12.5 }) + 4;
+  // 재료 6종 보유량
+  const matTxt = P.mats.map((m) => p1bTx(m.name) + ' ' + fmt(P1B.matCount(state, m.id))).join(' · ');
+  y += wrapText(ctx, matTxt, x0, y, iw, 9.5, '#c3d0ec', 2, { weight: '700', lineH: 12.5 }) + 4;
+  y += wrapText(ctx, p1bTx(P.notices.craftNote), x0, y, iw, 9.5, '#8fa2c8', 2, { weight: '600', lineH: 12.5 }) + 8;
+  // 레시피 12
+  const bw = 84, bh = 44, rowH = 62;
+  for (let i = 0; i < P.recipes.length; i++){
+    const r = P.recipes[i];
+    const built = state.p1b.craft.built.indexOf(r.id) >= 0;
+    const equipped = state.p1b.craft.slots[r.slot] === r.id;
+    const dry = built ? { ok: false } : P1B.canCraft(state, r.id);
+    const midX = x0 + 4, midW = iw - bw - 12;
+    UIK.panel(ctx, x0, y, iw, rowH, { fill: built ? 'rgba(22,32,56,.9)' : 'rgba(24,30,58,.85)', border: equipped ? 'rgba(255,200,74,.75)' : (dry.ok ? 'rgba(91,227,143,.5)' : 'rgba(90,110,160,.35)'), radius: 8, shadow: false });
+    UIK.icon(ctx, ART.icon(r.icon, theme), x0 + 4, y + 6, 18);
+    UIK.text(ctx, p1bTx(r.name), x0 + 26, y + 14, { size: 10, weight: '900', color: p1bRarityCol(r.rarity), maxW: midW - 22 });
+    UIK.text(ctx, p1bTx(r.desc), midX, y + 30, { size: 9.5, weight: '700', color: '#c3d0ec', maxW: midW });
+    const needLine = built ? p1bTx(P.slotName[r.slot]) + (equipped ? '' : ' · ' + p1bT('p1bOwnedTag')) : (dry.ok ? p1bNeedText(r) : p1bLackText(state, r));
+    UIK.text(ctx, needLine, midX, y + 47, { size: 9.5, weight: '700', color: built ? '#8a97b5' : (dry.ok ? '#a8e0b8' : '#ff9aa8'), maxW: midW });
+    const lbl = equipped ? p1bT('p1bEquipped') : (built ? p1bT('p1bEquip') : p1bT('p1bCraftBtn'));
+    const onClick = built ? (equipped ? null : () => p1bDoEquip(r.id)) : () => p1bDoCraft(r.id);
+    UIK.button(ctx, 'p1bC:' + r.id, x0 + iw - bw - 4, y + (rowH - bh) / 2, bw, bh, {
+      label: lbl, size: 10, weight: '900', active: built ? !equipped : dry.ok, disabled: equipped || (!built && !dry.ok),
+      fill: (built ? !equipped : dry.ok) ? 'rgba(70,54,14,.96)' : 'rgba(30,36,60,.95)', accent: '#ffc84a', border: 'rgba(130,155,210,.5)',
+      textColor: (built ? !equipped : dry.ok) ? '#ffe58a' : '#9aa8c8', padX: 4, radius: 7, onClick: onClick || function () {}
+    });
+    y += rowH + 5;
+  }
+  return y;
+}
+
+/* ---------- 도감 탭 ---------- */
+function p1bDrawCodex(y, x0, iw){
+  const P = P1B.DATA, pr = P1B.codexProgress(state);
+  UIK.text(ctx, p1bT('p1bCodexCount', { n: pr.count, t: pr.total }), x0, y + 10, { size: 13, weight: '900', color: '#fff3c8', maxW: iw * 0.5 });
+  UIK.text(ctx, pr.next ? p1bT('p1bCodexNext', { n: pr.next.left }) : p1bT('p1bCodexMax'), x0 + iw, y + 10, { size: 9.5, weight: '800', color: '#ffeeaa', align: 'right', maxW: iw * 0.5 });
+  y += 22;
+  UIK.bar(ctx, x0, y, iw, 8, pr.count / pr.total, '#ffc84a', 'rgba(255,255,255,.12)');
+  y += 16;
+  // 패시브 6단계
+  for (let i = 0; i < P.codexTiers.length; i++){
+    const tr = P.codexTiers[i], on = pr.count >= tr.need;
+    UIK.icon(ctx, ART.icon(tr.icon, theme), x0, y + 1, 14);
+    UIK.text(ctx, tr.need + ' · ' + p1bTx(tr.label), x0 + 20, y + 8.5, { size: 9.5, weight: '800', color: on ? '#8df0b4' : '#8fa2c8', maxW: iw - 24 });
+    y += 18;
+  }
+  y += 4;
+  // 48칸 그리드 (8 × 6) — 아이콘 + 등급 색
+  const cols = 8, gap = 3, cw = Math.floor((iw - gap * (cols - 1)) / cols), ch = cw;
+  const seen = state.p1b.codex.seen;
+  for (let i = 0; i < P.codex.length; i++){
+    const c = P.codex[i], cx = x0 + (i % cols) * (cw + gap), cy = y + Math.floor(i / cols) * (ch + gap);
+    const got = seen.indexOf(c.id) >= 0;
+    UIK.panel(ctx, cx, cy, cw, ch, { fill: got ? 'rgba(34,44,78,.95)' : 'rgba(16,20,38,.85)', border: got ? p1bRarityCol(c.rarity) : 'rgba(90,110,160,.3)', radius: 6, shadow: false });
+    ctx.save(); ctx.globalAlpha = got ? 1 : 0.28;
+    UIK.icon(ctx, ART.icon(got ? c.icon : 'lock', theme), cx + (cw - 20) / 2, cy + (ch - 20) / 2, 20);
+    ctx.restore();
+  }
+  y += Math.ceil(P.codex.length / cols) * (ch + gap) + 8;
+  // 지금 도감 탭에서 다음에 노릴 3칸 안내 (잠긴 것 중 앞의 3개)
+  let shown = 0;
+  for (let i = 0; i < P.codex.length && shown < 3; i++){
+    const c = P.codex[i];
+    if (seen.indexOf(c.id) >= 0 || c.future) continue;
+    UIK.text(ctx, '· ' + p1bTx(c.name) + ' — ' + p1bTx(c.desc), x0, y + 6, { size: 9.5, weight: '700', color: '#9fb0d4', maxW: iw });
+    y += 15; shown++;
+  }
+  return y + 4;
+}
+
+/* ---------- 레이드 탭 ---------- */
+function p1bMilestoneRow(y, x0, iw, title, sub, btnLabel, btnOn, btnDisabled, onClick){
+  const rowH = 46, bw = 82, bh = 44;
+  UIK.panel(ctx, x0, y, iw, rowH, { fill: 'rgba(24,30,58,.9)', border: btnOn ? 'rgba(255,200,74,.65)' : 'rgba(90,110,160,.35)', radius: 8, shadow: false });
+  UIK.text(ctx, title, x0 + 8, y + 15, { size: 10, weight: '900', color: btnOn ? '#ffe58a' : '#cdd8f2', maxW: iw - bw - 20 });
+  UIK.text(ctx, sub, x0 + 8, y + 33, { size: 9.5, weight: '700', color: '#9fb0d4', maxW: iw - bw - 20 });
+  UIK.button(ctx, 'p1bM:' + title.replace(/[^\w%]/g, ''), x0 + iw - bw - 4, y + (rowH - bh) / 2, bw, bh, {
+    label: btnLabel, size: 9.5, weight: '900', active: btnOn, disabled: btnDisabled,
+    fill: btnOn ? 'rgba(70,54,14,.96)' : 'rgba(30,36,60,.95)', accent: '#ffc84a', border: 'rgba(130,155,210,.5)',
+    textColor: btnOn ? '#ffe58a' : '#9aa8c8', padX: 3, radius: 7, onClick: onClick || function () {}
+  });
+  return y + rowH + 4;
+}
+function p1bDrawRaid(y, x0, iw){
+  p1bHooksInit();
+  const R = P1B.DATA.raid, at = p1bNow(), rv = P1B.raidView(state, at);
+  // 이름 + 주간
+  UIK.icon(ctx, ART.icon(rv.seolActive ? 'gift' : 'boss', theme), x0, y + 2, 22);
+  UIK.text(ctx, p1bTx(R.name) + (rv.seolActive ? ' · ' + p1bTx(rv.skin.name) : ''), x0 + 28, y + 13, { size: 12, weight: '900', color: rv.seolActive ? '#ffb3c0' : '#ffd35c', maxW: iw - 28 });
+  y += 26;
+  UIK.text(ctx, p1bT('p1bRaidWeek', { w: rv.week }) + ' · ' + p1bT('p1bRaidPhaseNow', { n: p1bTx(rv.phaseName) }), x0, y + 8, { size: 9.5, weight: '800', color: '#c3d0ec', maxW: iw });
+  y += 18;
+  // HP 바
+  UIK.panel(ctx, x0, y, iw, 58, { fill: 'rgba(24,32,62,.92)', border: 'rgba(255,200,74,.45)', radius: 8, shadow: false });
+  UIK.text(ctx, fmt(rv.globalDealt) + ' / ' + fmt(rv.hpMax), x0 + 8, y + 14, { size: 10, weight: '900', color: '#fff3cf', maxW: iw - 70 });
+  UIK.text(ctx, rv.pct100 + '%', x0 + iw - 8, y + 14, { size: 11, weight: '900', color: rv.killed ? '#5be38f' : '#ffd35c', align: 'right', maxW: 56 });
+  UIK.bar(ctx, x0 + 8, y + 26, iw - 16, 8, rv.pct, rv.killed ? '#5be38f' : (rv.rush ? '#ff8a5c' : '#ffc84a'), 'rgba(255,255,255,.12)');
+  UIK.text(ctx, p1bT('p1bRaidPersonal') + ' ' + fmt(rv.myDealt) + ' · ' + p1bT('p1bRaidGlobal'), x0 + 8, y + 46, { size: 9.5, weight: '700', color: '#a8b8dc', maxW: iw - 16 });
+  y += 64;
+  // 정직 표기 (페이스메이커)
+  y += wrapText(ctx, p1bTx(rv.pacemakerLabel), x0, y, iw, 9.5, '#9fb0d4', 3, { weight: '700', lineH: 12.5 }) + 6;
+  // 출전 버튼
+  let lbl = '', active = rv.canHit;
+  if (rv.killed) lbl = p1bT('p1bRaidBossDown');
+  else if (rv.reason === 'window_closed') lbl = p1bT('p1bRaidNext', { t: p1bCountdown(rv.window.nextAt - at) });
+  else if (rv.reason === 'window_limit') lbl = p1bT('p1bRaidWindowLimit');
+  else if (rv.reason === 'cooldown') lbl = p1bT('p1bRaidCooldown', { s: Math.ceil(rv.cooldownLeftMs / 1000) });
+  else lbl = p1bT('p1bRaidHit') + ' -' + fmt(rv.hitDmg);
+  UIK.button(ctx, 'p1bHit', x0, y, iw, 48, {
+    label: lbl, size: 11, weight: '900', active: active, disabled: !active,
+    fill: active ? 'rgba(70,54,14,.96)' : 'rgba(30,36,60,.95)', accent: '#ffc84a', border: active ? 'rgba(255,200,74,.85)' : 'rgba(130,155,210,.45)',
+    textColor: active ? '#ffe58a' : '#9aa8c8', padX: 5, radius: 8, onClick: p1bDoHit
+  });
+  y += 54;
+  if (rv.reason === 'window_closed'){
+    y += wrapText(ctx, p1bT('p1bRaidClosed', { t: p1bClockKst(rv.window.nextAt) }), x0, y, iw, 9.5, '#c3d0ec', 2, { weight: '700', lineH: 12.5 }) + 4;
+  } else if (rv.rush && !rv.killed){
+    y += wrapText(ctx, p1bTx(R.phases[2].tip), x0, y, iw, 9.5, '#ffb08a', 2, { weight: '800', lineH: 12.5 }) + 4;
+  }
+  y += 4;
+  // 내 기여 보상
+  UIK.text(ctx, p1bT('p1bRaidPersonalTitle'), x0, y + 9, { size: 10.5, weight: '900', color: '#ffd35c', maxW: iw });
+  y += 20;
+  for (let i = 0; i < rv.personal.length; i++){
+    const m = rv.personal[i], mm = R.personalMilestones[i];
+    const bl = m.claimed ? p1bT('p1bRaidClaimed') : (m.claimable ? p1bT('p1bRaidClaim') : p1bT('p1bRaidLocked'));
+    y = p1bMilestoneRow(y, x0, iw, fmt(mm.at), p1bTx(P1B.DATA.meta.saalName) + ' ' + mm.saal, bl, m.claimable, !m.claimable, m.claimable ? () => p1bDoRaidClaim('personal', mm.id) : null);
+  }
+  y += 4;
+  // 전 세계 보상
+  UIK.text(ctx, p1bT('p1bRaidGlobalTitle'), x0, y + 9, { size: 10.5, weight: '900', color: '#ffd35c', maxW: iw });
+  y += 20;
+  for (let i = 0; i < rv.global.length; i++){
+    const m = rv.global[i], mm = R.globalMilestones[i];
+    const bl = m.claimed ? p1bT('p1bRaidClaimed') : (m.claimable ? p1bT('p1bRaidClaim') : p1bT('p1bRaidLocked'));
+    y = p1bMilestoneRow(y, x0, iw, mm.pct + '%', p1bTx(P1B.DATA.meta.saalName) + ' ' + mm.saal + (mm.badge ? ' · ' + p1bTx(R.seolEvent.badge.name) : ''), bl, m.claimable, !m.claimable, m.claimable ? () => p1bDoRaidClaim('global', mm.id) : null);
+  }
+  return y + 2;
+}
+
+/* ---------- 스토리 · 일일 의뢰 탭 ---------- */
+function p1bDrawStory(y, x0, iw){
+  p1bHooksInit();
+  const ch = P1B.DATA.story.chapters[0];
+  const ss = P1B.storyState(state);
+  const done = ss.chapters[0].done;
+  if (!p1bUi.reading){
+    UIK.text(ctx, p1bTx(ch.title), x0, y + 10, { size: 12, weight: '900', color: '#fff3c8', maxW: iw });
+    y += 24;
+    y += wrapText(ctx, p1bTx(ch.tagline) + ' · ' + p1bT('p1bStoryReward', { n: ch.reward.saal }), x0, y, iw, 9.5, '#a8b8dc', 2, { weight: '700', lineH: 12.5 }) + 6;
+    if (!done){
+      UIK.button(ctx, 'p1bStoryStart', x0, y, iw, 48, {
+        label: p1bT('p1bStoryStart'), size: 11.5, weight: '900', active: true, fill: 'rgba(70,54,14,.96)', accent: '#ffc84a',
+        border: 'rgba(255,200,74,.85)', textColor: '#ffe58a', padX: 6, radius: 8,
+        onClick: () => { sfx.ensure(); sfx.play('click'); p1bUi.reading = true; p1bUi.stage = 'cut'; p1bUi.cut = 0; p1bUi.outcome = null; }
+      });
+      y += 54;
+    } else {
+      const pick = ss.chapters[0].choice, c = ch.choices.filter((x) => x.id === pick)[0];
+      if (c){
+        UIK.panel(ctx, x0, y, iw, 74, { fill: 'rgba(24,44,40,.92)', border: 'rgba(125,255,176,.55)', radius: 8, shadow: false });
+        UIK.icon(ctx, ART.icon(c.icon, theme), x0 + 6, y + 6, 18);
+        UIK.text(ctx, p1bTx(c.label), x0 + 28, y + 15, { size: 10, weight: '900', color: '#8df0b4', maxW: iw - 36 });
+        wrapText(ctx, p1bTx(c.outcome), x0 + 8, y + 30, iw - 16, 9.5, '#cfe6d8', 3, { weight: '700', lineH: 12.5 });
+        y += 80;
+      }
+      UIK.text(ctx, p1bT('p1bStoryReward', { n: ch.reward.saal }), x0, y + 8, { size: 9.5, weight: '800', color: '#ffeeaa', maxW: iw });
+      y += 18;
+      y += wrapText(ctx, p1bTx(ch.next), x0, y, iw, 9.5, '#8fa2c8', 1, { weight: '700' }) + 8;
+    }
+  } else if (p1bUi.stage === 'cut'){
+    const cut = ch.cuts[p1bUi.cut];
+    UIK.panel(ctx, x0, y, iw, 118, { fill: 'rgba(20,26,52,.95)', border: 'rgba(140,170,235,.5)', radius: 10, shadow: false });
+    UIK.icon(ctx, ART.icon(cut.icon, theme), x0 + 10, y + 10, 24);
+    UIK.text(ctx, (p1bUi.cut + 1) + ' / ' + ch.cuts.length, x0 + iw - 8, y + 20, { size: 9.5, weight: '800', color: '#8fa2c8', align: 'right', maxW: 50 });
+    wrapText(ctx, p1bTx(cut.text), x0 + 10, y + 40, iw - 20, 10.5, '#eef3ff', 5, { weight: '700', lineH: 14 });
+    y += 124;
+    const half = Math.floor((iw - 6) / 2);
+    UIK.button(ctx, 'p1bStoryNext', x0, y, half, 44, {
+      label: p1bT('p1bStoryNext'), size: 10.5, weight: '900', active: true, fill: 'rgba(70,54,14,.96)', accent: '#ffc84a',
+      border: 'rgba(255,200,74,.85)', textColor: '#ffe58a', padX: 4, radius: 8,
+      onClick: () => { sfx.play('click'); if (p1bUi.cut < ch.cuts.length - 1) p1bUi.cut++; else p1bUi.stage = 'choice'; }
+    });
+    UIK.button(ctx, 'p1bStorySkip', x0 + half + 6, y, iw - half - 6, 44, {
+      label: p1bT('p1bStorySkip'), size: 10, weight: '800', fill: 'rgba(24,32,60,.95)', border: 'rgba(130,155,210,.5)',
+      textColor: '#cdd8f2', padX: 4, radius: 8, onClick: () => { sfx.play('click'); p1bUi.stage = 'choice'; }
+    });
+    y += 50;
+  } else if (p1bUi.stage === 'choice'){
+    UIK.text(ctx, p1bTx(ch.prompt), x0, y + 10, { size: 11.5, weight: '900', color: '#fff3c8', maxW: iw });
+    y += 26;
+    for (let i = 0; i < ch.choices.length; i++){
+      const c = ch.choices[i];
+      UIK.button(ctx, 'p1bStoryPick:' + c.id, x0, y, iw, 50, {
+        label: p1bTx(c.label), size: 10.5, weight: '900', active: true, fill: 'rgba(30,44,80,.96)', accent: '#4cd7ff',
+        border: 'rgba(120,170,235,.7)', textColor: '#eef3ff', padX: 6, radius: 8,
+        onClick: () => p1bDoStory(c.id)
+      });
+      y += 56;
+    }
+  } else {
+    // done (방금 완료)
+    const o = p1bUi.outcome, c = o ? ch.choices.filter((x) => x.id === o.choice)[0] : null;
+    UIK.panel(ctx, x0, y, iw, 96, { fill: 'rgba(24,44,40,.94)', border: 'rgba(125,255,176,.6)', radius: 10, shadow: false });
+    if (c){
+      UIK.text(ctx, p1bTx(c.label), x0 + 10, y + 16, { size: 10.5, weight: '900', color: '#8df0b4', maxW: iw - 20 });
+      wrapText(ctx, p1bTx(c.outcome), x0 + 10, y + 28, iw - 20, 9.5, '#cfe6d8', 4, { weight: '700', lineH: 12.5 });
+    }
+    UIK.text(ctx, p1bT('p1bStoryReward', { n: o ? o.saal : ch.reward.saal }) + ' · ' + p1bTx(ch.next), x0 + 10, y + 88, { size: 9.5, weight: '800', color: '#ffeeaa', maxW: iw - 20 });
+    y += 102;
+    UIK.button(ctx, 'p1bStoryDone', x0, y, iw, 44, {
+      label: p1bT('p1bStoryDone'), size: 10.5, weight: '900', active: true, fill: 'rgba(70,54,14,.96)', accent: '#ffc84a',
+      border: 'rgba(255,200,74,.85)', textColor: '#ffe58a', padX: 6, radius: 8,
+      onClick: () => { sfx.play('click'); p1bUi.reading = false; p1bUi.stage = 'cut'; p1bUi.outcome = null; }
+    });
+    y += 50;
+  }
+  // 오늘의 의뢰 3종
+  y += 6;
+  UIK.text(ctx, p1bT('p1bErrands'), x0, y + 9, { size: 10.5, weight: '900', color: '#ffd35c', maxW: iw });
+  y += 20;
+  const er = P1B.errandState(state, p1bNow());
+  const bw = 84, bh = 44, rowH = 56;
+  for (let i = 0; i < er.length; i++){
+    const e = er[i];
+    UIK.panel(ctx, x0, y, iw, rowH, { fill: 'rgba(24,30,58,.9)', border: e.claimable ? 'rgba(255,200,74,.65)' : 'rgba(90,110,160,.35)', radius: 8, shadow: false });
+    UIK.icon(ctx, ART.icon(e.icon, theme), x0 + 4, y + 6, 18);
+    UIK.text(ctx, p1bTx(e.npc) + ' · ' + p1bTx(e.task), x0 + 26, y + 14, { size: 10, weight: '800', color: '#eef3ff', maxW: iw - bw - 34 });
+    UIK.text(ctx, P1B.rewardText(e.reward, lang), x0 + 26, y + 31, { size: 9.5, weight: '700', color: '#ffe58a', maxW: iw - bw - 34 });
+    UIK.bar(ctx, x0 + 26, y + rowH - 10, iw - bw - 34, 5, e.prog / e.need, e.done ? '#5be38f' : '#4cd7ff', 'rgba(255,255,255,.12)');
+    const bl = e.claimed ? p1bT('p1bRaidClaimed') : (e.claimable ? p1bT('p1bErrandClaim') : p1bT('p1bErrandGo', { a: e.prog, b: e.need }));
+    UIK.button(ctx, 'p1bE:' + e.id, x0 + iw - bw - 4, y + (rowH - bh) / 2, bw, bh, {
+      label: bl, size: 9.5, weight: '900', active: e.claimable, disabled: !e.claimable,
+      fill: e.claimable ? 'rgba(70,54,14,.96)' : 'rgba(30,36,60,.95)', accent: '#ffc84a', border: 'rgba(130,155,210,.5)',
+      textColor: e.claimable ? '#ffe58a' : '#9aa8c8', padX: 3, radius: 7, onClick: e.claimable ? () => p1bDoErrand(e.id) : function () {}
+    });
+    y += rowH + 4;
+  }
+  return y + 2;
+}
+
+/* ---------- 쌀알 교환소 탭 ---------- */
+function p1bDrawEx(y, x0, iw){
+  p1bHooksInit();
+  const P = P1B.DATA, at = p1bNow();
+  const saal = Math.max(0, Math.floor((state.p1 && state.p1.saal) || 0));
+  UIK.text(ctx, p1bT('p1bSaalBalance', { n: fmt(saal) }), x0, y + 10, { size: 12, weight: '900', color: '#fff3cf', maxW: iw });
+  y += 22;
+  y += wrapText(ctx, p1bTx(P.notices.exchangeSub), x0, y, iw, 9.5, '#a8b8dc', 2, { weight: '700', lineH: 12.5 }) + 4;
+  // 법적 안전선 배너 (고정 문구)
+  {
+    const font = '800 9.5px ' + UIK.FONT_STACK;
+    const lines = wrapLines(ctx, p1bTx(P.notices.noCash), iw - 34, font, 3);
+    const lh = 12.5, bh2 = 8 + lines.length * lh;
+    UIK.panel(ctx, x0, y, iw, bh2, { fill: 'rgba(46,20,26,.9)', border: 'rgba(255,138,92,.6)', radius: 7, shadow: false });
+    UIK.icon(ctx, ART.icon('shield', theme), x0 + 5, y + (bh2 - 16) / 2, 16);
+    lines.forEach((ln, i) => UIK.text(ctx, ln, x0 + 26, y + 6 + i * lh + lh / 2, { size: 9.5, weight: '800', color: '#ffe0c8', maxW: iw - 32 }));
+    y += bh2 + 6;
+  }
+  const list = P1B.exchangeState(state, at);
+  const bw = 86, bh = 44, rowH = 96;
+  for (let i = 0; i < list.length; i++){
+    const it = list[i], def = P1B.exchangeById(it.id);
+    UIK.panel(ctx, x0, y, iw, rowH, { fill: 'rgba(24,30,58,.92)', border: it.canBuy ? 'rgba(255,200,74,.55)' : 'rgba(90,110,160,.35)', radius: 8, shadow: false });
+    UIK.icon(ctx, ART.icon(def.icon, theme), x0 + 4, y + 5, 18);
+    const tw = iw - bw - 16;
+    UIK.text(ctx, p1bTx(def.name), x0 + 26, y + 14, { size: 10, weight: '900', color: p1bRarityCol(def.rarity), maxW: tw - 22 });
+    wrapText(ctx, p1bTx(def.desc), x0 + 8, y + 26, tw, 9.5, '#b8c6e6', 3, { weight: '700', lineH: 12.5 });
+    const limTxt = def.limit.kind === 'daily' ? p1bT('p1bExLimit') + ' ' + it.used + '/' + def.limit.n : (it.owned ? p1bT('p1bExOwned') : p1bT('p1bExOnce'));
+    UIK.text(ctx, limTxt, x0 + 8, y + rowH - 10, { size: 9.5, weight: '700', color: '#8fa2c8', maxW: tw });
+    const lbl = it.canBuy ? p1bT('p1bExCost', { n: fmt(def.cost) }) : (it.reason === 'already_owned' ? p1bT('p1bExOwned') : (it.reason === 'daily_limit' ? p1bT('p1bExLimit') : p1bT('p1bExNoSaalShort')));
+    UIK.button(ctx, 'p1bX:' + it.id, x0 + iw - bw - 4, y + (rowH - bh) / 2, bw, bh, {
+      label: lbl, size: 9.5, weight: '900', active: it.canBuy, disabled: !it.canBuy,
+      fill: it.canBuy ? 'rgba(70,54,14,.96)' : 'rgba(30,36,60,.95)', accent: '#ffc84a', border: 'rgba(130,155,210,.5)',
+      textColor: it.canBuy ? '#ffe58a' : '#9aa8c8', padX: 3, radius: 7, onClick: it.canBuy ? () => p1bDoEx(it.id) : function () {}
+    });
+    y += rowH + 5;
+  }
+  return y + 2;
+}
+
+/* ============================================================
+   ⏱ p1bTick(dt) — 1초 스로틀: 황금 골렘 출현 알림 1회
+   ========================================================== */
+function p1bTick(dt){
+  p1bTickAcc += dt;
+  if (p1bTickAcc < 1) return;
+  p1bTickAcc = 0;
+  try {
+    if (!state.p1b || !P1B) return;
+    p1bSyncLang();
+    const info = P1B.windowInfo(p1bNow());
+    if (!p1bWinInit){ p1bWinInit = true; p1bWinWasOpen = info.open; return; }
+    if (info.open && !p1bWinWasOpen && modal !== 'p1b'){ toast(p1bT('p1bRaidSpawn'), 2200); sfx.play('boss'); }
+    p1bWinWasOpen = info.open;
+  } catch (e) {}
+}
 function drawP1Section(y){
   const p = LY.panel, pad = 8, iw = p.w - pad * 2, x0 = p.x + pad;
   p1DailyCheck();
@@ -6959,6 +9003,7 @@ function drawUpgradePanel(y){
 function drawQuestPanel(y){
   const p = LY.panel, pad = 8, iw = p.w - pad * 2, x0 = p.x + pad;
   y = drawP1Section(y);
+  y = drawP1BSection(y);
   UIK.text(ctx, t('questTitle'), x0, y + 9, { size: 11.5, weight: '900', color: '#eef3ff', maxW: iw * 0.5 });
   UIK.text(ctx, t('questReset'), x0 + iw, y + 9, { size: 9.5, weight: '600', color: 'rgba(160,178,215,.85)', align: 'right', maxW: iw * 0.5 });
   y += 24;
@@ -8093,6 +10138,7 @@ function render(){
     else if (modal === 'prestige') drawPrestigeModal();
     else if (modal === 'shop') drawShopModal();
     else if (modal === 'offline') drawOfflineModal();
+    else if (modal === 'p1b') drawP1BModal();
     UIK.keepHitsFrom(under);
   }
   drawToast();
@@ -8451,6 +10497,7 @@ function update(dt){
   }
   updateNewsDuel(dt);
   p1Tick -= dt; if (p1Tick <= 0){ p1Tick = 2; p1DailyCheck(); }
+  p1bTick(dt);
   // v2.4: 오프라인 수확 EMA(초당 1회 갱신) · 문맥형 제안 배너 타이머
   emaT += dt;
   if (emaT >= 1){ const rate = emaAcc / emaT; p2().ema = clamp((p2().ema || 0) * 0.8 + rate * 0.2, 0, 500); emaAcc = 0; emaT = 0; }
@@ -8482,7 +10529,7 @@ function update(dt){
     p.pulse += dt;
     if (!state.farm[p.crop]) continue;
     if (!p.ripe){
-      p.t -= dt * styleMods().growSpeed;
+      p.t -= dt * styleMods().growSpeed * p1bGrowSpeedMult();   // v2.5: P1-B 작물 성장 시간 −%
       if (p.t <= 0){ p.ripe = true; p.t = 0; addParticles(p.x, p.y - 16, 8, '#ffd35c', 80, 3); }
     }
   }
@@ -8663,7 +10710,7 @@ function init(){
 
   // QA / 테스트 하네스 (읽기·검증용)
   window.__ssalmeok = {
-    version: 'v2.4',
+    version: 'v2.5',
     getVc: () => VC,
     saveNow: () => persistNow(),
     exportSave: () => exportSaveJSON(),
@@ -8716,6 +10763,23 @@ function init(){
     getTouchControls: () => ({ act: { x: actBtnPos.x, y: actBtnPos.y, r: actBtnPos.r }, joy: { x: joyCenter.x, y: joyCenter.y, r: joyCenter.r } }),
     refreshRank: () => fetchRank(true), postRank,
     getP1: () => JSON.parse(JSON.stringify(state.p1)),
+    /* ---- P1-B 훅: 제작·도감·황금 골렘 레이드·스토리 1화·쌀알 교환소 ---- */
+    getP1B: () => P1B.raidView(state, Date.now()),
+    getP1BState: () => JSON.parse(JSON.stringify(state.p1b)),
+    p1bBonuses: () => P1B.bonuses(state),
+    p1bCraft: (id) => P1B.craftItem(state, id),
+    p1bEquip: (id) => P1B.equipItem(state, id),
+    p1bMat: (m, n, at) => P1B.matGain(state, m, n, at === undefined ? Date.now() : at),
+    p1bRaidHit: (at) => P1B.hitRaidBoss(state, { at: at === undefined ? Date.now() : at }),
+    p1bRaidClaim: (kind, id, at) => P1B.claimRaidReward(state, kind, id, at === undefined ? Date.now() : at),
+    p1bExchange: (id, at) => P1B.exchangeRice(state, id, at === undefined ? Date.now() : at),
+    p1bStory: (choice) => P1B.claimStory(state, 'ch1', choice),
+    p1bErrandClaim: (id, at) => P1B.claimErrand(state, id, at === undefined ? Date.now() : at),
+    p1bSetTab: (tab) => { p1bUi.tab = tab; p1bUi.reading = false; p1bUi.stage = 'cut'; p1bUi.outcome = null; return p1bUi.tab; },
+    p1bOpen: (tab) => { p1bUi.tab = tab || 'craft'; p1bUi.reading = false; p1bUi.stage = 'cut'; p1bUi.outcome = null; openModal('p1b'); return modal; },
+    /* ---- v2.5 훅: P1-B 통합 배선(보너스 · 교환소 부스트 · 원장) 검증 ---- */
+    p1bWire: () => ({ bonus: p1bB(), pickDmg: pickDmg(), critChance: critChance(), autoCritChance: autoCritChance(), feeOre: feeOf('ore'), feeGem: feeOf('gem'), feeLim: feeOf('lim'), feeCrop: feeOf('carrot'), goldNodeMult: goldMult('node'), piDailyCap: B.pi.dailyCap + ((p1bB() && p1bB().piDailyCap) || 0), piFamCarry: p1bFamCarry, growSpeedMult: p1bGrowSpeedMult(), newsBoostLeft: p1bNewsBoostLeft(), claimable: p1bClaimable(), saalToday: state.p1.saalToday || 0 }),
+    p1bCraftAll: () => { const out = []; P1B.DATA.recipes.forEach((r) => { const c = P1B.craftItem(state, r.id); out.push({ id: r.id, ok: !!c.ok, reason: c.reason || '' }); }); saveState(); return out; },
     getNewsDuel: () => ({ st: nd.st, left: Math.round(nd.left * 100) / 100, asset: nd.asset, up: nd.up, cardKey: nd.card ? nd.card.key : null, dir: nd.card ? nd.card.dir : null, pick: nd.pick, entry: nd.entry, exit: nd.exit, pnlPct: nd.pnlPct, result: nd.result ? JSON.parse(JSON.stringify(nd.result)) : null, stakeEff: nd.stakeEff || 0 }),
     startNewsDuel: (up) => ndStartManual(typeof up === 'boolean' ? up : undefined),
     ndPick: (d) => ndPick(d === 'short' ? 'short' : 'long'),
