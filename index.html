@@ -1607,6 +1607,782 @@ html.nl-badge #game{height:calc(100vh - 64px);height:calc(100dvh - 64px);}
   };
 });
 </script>
+<script>
+/* ==== v2.6 playtime_telemetry.js — 로컬 체류/이탈 계측 모듈 (원문 그대로 인라인 · 외부 요청 0) ==== */
+/* ============================================================================
+ * playtime_telemetry.js — 「메타버스 쌀먹 타이쿤」 v2.6 체류/이탈 로컬 계측 모듈
+ * ----------------------------------------------------------------------------
+ * · 독립 순수 JS(UMD) — DOM(document/window) 직접 의존 0 · 네트워크 0 · 외부 의존 0
+ * · 저장: options.adapter.storage (미지정 시 globalThis.localStorage 가용하면 사용,
+ *         없으면 메모리 저장소 — 테스트/Node/QuickJS에서 그대로 동작)
+ * · 시각: options.adapter.now (기본 Date.now) · 난수: options.adapter.rng (기본 Math.random)
+ * · 알림 훅: options.adapter.track(name, payload) — Pogl/CiDi/GA 어댑터를 나중에 주입
+ *
+ * 필수 공개 API (v2.6 브리프):
+ *   tick(dtMs?)          — 프레임/주기 호출. 보이는 동안의 체류(active) 시간 적립
+ *   recordAction(type)   — 핵심 루프 행동 1회 기록 (loop_actions · last_action)
+ *   onTabChange(tab)     — UI 탭 전환. 직전 탭 dwell 확정 (tab_dwell_ms)
+ *   getSummary()         — 세션/체류/잔존/루프/D1 집계 스냅샷
+ *   resetForTest()       — 저장소·상태 초기화
+ * 보조 API: startSession · endSession · onVisibility · flush · exportData · exportJSON
+ *           · importData · getSession · getSessions · configure
+ *
+ * 세션 레코드 스키마 v1 (필수 8키 + 확장):
+ *   session_id, playtime_sec, first_3m_alive, tab_dwell_ms, loop_actions,
+ *   last_action, exit_reason, d1_return
+ *   + schema, started_at, ended_at, day, active_ms, first_3m_at_sec,
+ *     loop_total, first_action_sec, d7_return, action_log
+ *
+ * 용어
+ *   · active_ms   : 화면이 보이고 tick 이 들어온 시간만. 탭 숨김/공백은 0.
+ *   · 세션 종료   : (a) pagehide/beforeunload → pagehide
+ *                   (b) 탭 숨김이 hiddenGraceMs(20초) 이상 지속 → tab_hidden
+ *                   (c) tick 공백이 idleGapMs(3분) 초과 → inactive_timeout
+ *                   (d) 자정(로컬 날짜)을 넘침 → day_rollover
+ *                   (e) 저장 중 active 가 남은 채 재진입(비정상 종료) → unclean
+ *                   (f) endSession('manual') → manual
+ * ========================================================================== */
+(function (root, factory) {
+  if (typeof module === 'object' && module && module.exports) module.exports = factory();
+  else root.PlaytimeTelemetry = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : this), function () {
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var SCHEMA = 1;
+  var STORAGE_KEY = 'ssalmeok_playtime_v1';
+  var DAY_MS = 86400000;
+
+  var EXIT_REASONS = ['tab_hidden', 'pagehide', 'inactive_timeout', 'day_rollover', 'unclean', 'manual'];
+
+  /* 핵심 루프 반복 횟수로 세는 표준 행동 타입 (그 외 문자열도 허용되나 소문자 정규화 후 기록) */
+  var LOOP_ACTION_TYPES = [
+    'mine', 'harvest', 'news_duel', 'news_win', 'trade', 'upgrade', 'gacha', 'craft',
+    'raid', 'story', 'errand', 'exchange', 'boss', 'pet', 'ad', 'claim', 'prestige'
+  ];
+
+  var ACTION_ALIASES = {
+    mining: 'mine', nd: 'news_duel', news: 'news_duel', battle: 'news_duel', nd_start: 'news_duel',
+    nd_win: 'news_win', buy: 'trade', sell: 'trade', upgrade_buy: 'upgrade', raid_hit: 'raid',
+    raid_claim: 'raid', ex: 'exchange', errand_claim: 'errand', story_claim: 'story',
+    gacha_pull: 'gacha', daily: 'claim', mission: 'claim', attendance: 'claim'
+  };
+
+  var DEFAULTS = {
+    first3mSec: 180,
+    maxTickStepMs: 5000,
+    idleGapMs: 180000,
+    hiddenGraceMs: 20000,
+    flushIntervalMs: 15000,
+    maxSessions: 60,
+    maxActionLog: 20,
+    defaultTab: 'market',
+    storageKey: STORAGE_KEY,
+    tzOffsetMin: null,      // null = 기기 로컬 날짜(게임 todayStr()와 동일). 숫자면 UTC+분 고정(예: 540=KST)
+    trackActions: false     // true 면 recordAction 마다 adapter.track('action', ...) 발신
+  };
+
+  /* ---------------- small helpers ---------------- */
+  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function round1(n) { return Math.round(n * 10) / 10; }
+  function round2(n) { return Math.round(n * 100) / 100; }
+  function round3(n) { return Math.round(n * 1000) / 1000; }
+  function clampNum(v, lo, hi, d) { return isNum(v) ? Math.max(lo, Math.min(hi, v)) : d; }
+  function cloneMap(m) { var o = {}; if (isObj(m)) { for (var k in m) { if (Object.prototype.hasOwnProperty.call(m, k) && isNum(m[k])) o[k] = m[k]; } } return o; }
+  function addMap(target, src) { if (isObj(src)) { for (var k in src) { if (Object.prototype.hasOwnProperty.call(src, k) && isNum(src[k])) target[k] = (target[k] || 0) + src[k]; } } return target; }
+  function sumValues(m) { var s = 0; for (var k in m) { if (Object.prototype.hasOwnProperty.call(m, k)) s += m[k]; } return s; }
+  function copyJson(o) { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } }
+
+  function dayKeyOf(ms, tzOffsetMin) {
+    var off = isNum(tzOffsetMin) ? tzOffsetMin : -new Date(ms).getTimezoneOffset();
+    var d = new Date(ms + off * 60000);
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+
+  function normalizeTab(tab) {
+    var s = String(tab === undefined || tab === null ? '' : tab).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 16);
+    return s || 'other';
+  }
+
+  function normalizeActionType(type) {
+    if (typeof type !== 'string') return null;
+    var s = type.trim().toLowerCase().replace(/[\s]+/g, '_').replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
+    if (!s) return null;
+    if (ACTION_ALIASES[s]) s = ACTION_ALIASES[s];
+    return s;
+  }
+
+  function normalizeExitReason(reason) {
+    var s = String(reason === undefined || reason === null ? '' : reason).trim().toLowerCase();
+    if (EXIT_REASONS.indexOf(s) >= 0) return s;
+    if (s === 'beforeunload' || s === 'unload' || s === 'close') return 'pagehide';
+    if (s === 'hidden' || s === 'visibility_hidden') return 'tab_hidden';
+    if (s === 'timeout' || s === 'idle') return 'inactive_timeout';
+    return 'manual';
+  }
+
+  function makeMemoryStorage() {
+    var map = {};
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+      setItem: function (k, v) { map[k] = String(v); },
+      removeItem: function (k) { delete map[k]; }
+    };
+  }
+
+  function detectStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.getItem === 'function' && typeof localStorage.setItem === 'function') {
+        var probe = '__pt_probe__';
+        localStorage.setItem(probe, '1');
+        var ok = localStorage.getItem(probe) === '1';
+        localStorage.removeItem(probe);
+        if (ok) return localStorage;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function defaultMeta() {
+    return {
+      first_seen_at: null,
+      last_play_day: null,
+      last_seen_at: null,
+      seq: 0,
+      d1_eligible: 0,
+      d1_return: 0,
+      d7_eligible: 0,
+      d7_return: 0,
+      sessions_total: 0,
+      playtime_total_ms: 0,
+      first_3m_measured_total: 0,
+      first_3m_alive_total: 0,
+      loop_actions_total: {},
+      tab_dwell_ms_total: {},
+      exit_reason_total: {},
+      days: {}
+    };
+  }
+
+  function freshData() {
+    return { v: SCHEMA, meta: defaultMeta(), sessions: [], active: null };
+  }
+
+  /* 저장본에서 읽은 세션(완료) 레코드 정규화 */
+  function normalizeStoredSession(raw) {
+    if (!isObj(raw) || typeof raw.session_id !== 'string' || !raw.session_id) return null;
+    var activeMs = clampNum(raw.active_ms, 0, 1e12, clampNum(raw.playtime_sec, 0, 1e9, 0) * 1000);
+    return {
+      session_id: raw.session_id.slice(0, 64),
+      schema: SCHEMA,
+      started_at: clampNum(raw.started_at, 0, 1e16, 0),
+      ended_at: clampNum(raw.ended_at, 0, 1e16, 0),
+      day: typeof raw.day === 'string' ? raw.day.slice(0, 10) : '',
+      playtime_sec: Math.floor(activeMs / 1000),
+      active_ms: Math.round(activeMs),
+      first_3m_alive: raw.first_3m_alive === true,
+      first_3m_at_sec: isNum(raw.first_3m_at_sec) ? raw.first_3m_at_sec : null,
+      tab_dwell_ms: cloneMap(raw.tab_dwell_ms),
+      loop_actions: cloneMap(raw.loop_actions),
+      loop_total: clampNum(raw.loop_total, 0, 1e9, 0),
+      first_action_sec: isNum(raw.first_action_sec) ? raw.first_action_sec : null,
+      last_action: normalizeLastAction(raw.last_action),
+      exit_reason: EXIT_REASONS.indexOf(raw.exit_reason) >= 0 ? raw.exit_reason : 'unclean',
+      d1_return: (raw.d1_return === 0 || raw.d1_return === 1) ? raw.d1_return : null,
+      d7_return: (raw.d7_return === 0 || raw.d7_return === 1) ? raw.d7_return : null,
+      action_log: normalizeActionLog(raw.action_log)
+    };
+  }
+
+  function normalizeLastAction(raw) {
+    if (!isObj(raw) || typeof raw.type !== 'string' || !raw.type) return null;
+    return {
+      type: raw.type.slice(0, 24),
+      tab: typeof raw.tab === 'string' ? raw.tab.slice(0, 16) : 'other',
+      at: clampNum(raw.at, 0, 1e16, 0),
+      playtime_sec: clampNum(raw.playtime_sec, 0, 1e9, 0)
+    };
+  }
+
+  function normalizeActionLog(raw) {
+    var out = [];
+    if (!Array.isArray(raw)) return out;
+    for (var i = 0; i < raw.length; i++) {
+      var e = raw[i];
+      if (isObj(e) && typeof e.a === 'string') out.push({ t: clampNum(e.t, 0, 1e9, 0), a: e.a.slice(0, 24), tab: typeof e.tab === 'string' ? e.tab.slice(0, 16) : 'other' });
+    }
+    return out;
+  }
+
+  function normalizeMeta(raw) {
+    var m = defaultMeta();
+    if (!isObj(raw)) return m;
+    m.first_seen_at = isNum(raw.first_seen_at) ? raw.first_seen_at : null;
+    m.last_play_day = typeof raw.last_play_day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.last_play_day) ? raw.last_play_day : null;
+    m.last_seen_at = isNum(raw.last_seen_at) ? raw.last_seen_at : null;
+    m.seq = clampNum(raw.seq, 0, 1e12, 0);
+    ['d1_eligible', 'd1_return', 'd7_eligible', 'd7_return', 'sessions_total', 'playtime_total_ms', 'first_3m_measured_total', 'first_3m_alive_total'].forEach(function (k) {
+      m[k] = clampNum(raw[k], 0, 1e15, 0);
+    });
+    m.loop_actions_total = cloneMap(raw.loop_actions_total);
+    m.tab_dwell_ms_total = cloneMap(raw.tab_dwell_ms_total);
+    m.exit_reason_total = cloneMap(raw.exit_reason_total);
+    if (isObj(raw.days)) {
+      var keys = Object.keys(raw.days).filter(function (k) { return /^\d{4}-\d{2}-\d{2}$/.test(k) && isObj(raw.days[k]); }).sort();
+      var keep = keys.slice(-31);
+      for (var i = 0; i < keep.length; i++) {
+        var d = raw.days[keep[i]];
+        m.days[keep[i]] = { playtime_ms: clampNum(d.playtime_ms, 0, 1e15, 0), sessions: clampNum(d.sessions, 0, 1e9, 0) };
+      }
+    }
+    return m;
+  }
+
+  /* ======================================================================== */
+  function createPlaytimeTelemetry(userOptions) {
+    var cfg = {};
+    var k;
+    for (k in DEFAULTS) if (Object.prototype.hasOwnProperty.call(DEFAULTS, k)) cfg[k] = DEFAULTS[k];
+    var adapter = { now: null, rng: null, track: null, storage: null };
+    if (isObj(userOptions)) {
+      for (k in userOptions) if (Object.prototype.hasOwnProperty.call(userOptions, k) && k !== 'adapter') cfg[k] = userOptions[k];
+      if (isObj(userOptions.adapter)) {
+        if (typeof userOptions.adapter.now === 'function') adapter.now = userOptions.adapter.now;
+        if (typeof userOptions.adapter.rng === 'function') adapter.rng = userOptions.adapter.rng;
+        if (typeof userOptions.adapter.track === 'function') adapter.track = userOptions.adapter.track;
+        if (userOptions.adapter.storage) adapter.storage = userOptions.adapter.storage;
+      }
+    }
+    if (typeof cfg.tzOffsetMin === 'number' && isFinite(cfg.tzOffsetMin)) { /* fixed offset */ } else cfg.tzOffsetMin = null;
+    cfg.maxSessions = Math.max(1, Math.floor(clampNum(cfg.maxSessions, 1, 500, DEFAULTS.maxSessions)));
+    cfg.maxActionLog = Math.max(1, Math.floor(clampNum(cfg.maxActionLog, 1, 200, DEFAULTS.maxActionLog)));
+    cfg.first3mSec = clampNum(cfg.first3mSec, 1, 3600, DEFAULTS.first3mSec);
+    cfg.maxTickStepMs = clampNum(cfg.maxTickStepMs, 1, 600000, DEFAULTS.maxTickStepMs);
+    cfg.idleGapMs = clampNum(cfg.idleGapMs, 1000, 86400000, DEFAULTS.idleGapMs);
+    cfg.hiddenGraceMs = clampNum(cfg.hiddenGraceMs, 0, 86400000, DEFAULTS.hiddenGraceMs);
+    cfg.flushIntervalMs = clampNum(cfg.flushIntervalMs, 0, 3600000, DEFAULTS.flushIntervalMs);
+    cfg.defaultTab = normalizeTab(cfg.defaultTab);
+
+    var store = adapter.storage || detectStorage() || makeMemoryStorage();
+    var storageOK = true;
+    var data = freshData();
+    var lastFlushAt = 0;
+
+    function nowMs() { return adapter.now ? adapter.now() : Date.now(); }
+    function rnd() { var r = adapter.rng ? adapter.rng() : Math.random(); return (isNum(r) && r >= 0 && r < 1) ? r : 0; }
+    function emit(name, payload) { if (adapter.track) { try { adapter.track(name, payload); } catch (e) {} } }
+    function dayKey(ms) { return dayKeyOf(ms, cfg.tzOffsetMin); }
+
+    /* ---------- storage ---------- */
+    function load() {
+      var raw = null;
+      try { raw = store.getItem(cfg.storageKey); } catch (e) { storageOK = false; raw = null; }
+      if (!raw) { data = freshData(); return; }
+      var parsed = null;
+      try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+      if (!isObj(parsed) || parsed.v !== SCHEMA) { data = freshData(); return; }
+      var d = freshData();
+      d.meta = normalizeMeta(parsed.meta);
+      if (Array.isArray(parsed.sessions)) {
+        for (var i = 0; i < parsed.sessions.length; i++) {
+          var s = normalizeStoredSession(parsed.sessions[i]);
+          if (s) d.sessions.push(s);
+        }
+        if (d.sessions.length > cfg.maxSessions) d.sessions.splice(0, d.sessions.length - cfg.maxSessions);
+      }
+      data = d;
+      // 비정상 종료 복구: 저장 중이던 active 세션은 'unclean' 으로 닫는다.
+      if (isObj(parsed.active) && typeof parsed.active.session_id === 'string' && parsed.active.session_id) {
+        var live = reviveActive(parsed.active);
+        if (live) {
+          finalize(live, 'unclean', isNum(parsed.active.updated_at) ? parsed.active.updated_at : live.started_at, true);
+        }
+      }
+    }
+
+    function reviveActive(raw) {
+      // 저장본의 active 스냅샷은 공개 형태(비공개 '_' 필드 없음)이므로 내부 형태로 복원
+      var base = normalizeStoredSession(raw);
+      if (!base) return null;
+      var s = {
+        session_id: base.session_id, schema: SCHEMA, started_at: base.started_at, ended_at: null, day: base.day || dayKey(base.started_at),
+        updated_at: isNum(raw.updated_at) ? raw.updated_at : base.started_at,
+        active_ms: base.active_ms, first_3m_alive: raw.first_3m_alive === true ? true : null, first_3m_at_sec: base.first_3m_at_sec,
+        tab_dwell_ms: base.tab_dwell_ms, loop_actions: base.loop_actions, loop_total: base.loop_total,
+        first_action_sec: base.first_action_sec, last_action: base.last_action, exit_reason: null,
+        d1_return: base.d1_return, d7_return: base.d7_return, action_log: base.action_log,
+        _tab: (typeof raw.current_tab === 'string' ? normalizeTab(raw.current_tab) : cfg.defaultTab),
+        _tab_since_ms: base.active_ms, _last_tick_at: isNum(raw.updated_at) ? raw.updated_at : base.started_at,
+        hidden: !!raw.hidden, hidden_at: isNum(raw.hidden_at) ? raw.hidden_at : 0
+      };
+      if (raw.first_3m_alive === false) s.first_3m_alive = null; // 아직 확정 전
+      return s;
+    }
+
+    function serializeData() {
+      var out = { v: SCHEMA, meta: data.meta, sessions: data.sessions, active: null };
+      if (data.active) out.active = liveSnapshot();
+      return out;
+    }
+
+    function persist(force) {
+      var now = nowMs();
+      if (!force && now - lastFlushAt < cfg.flushIntervalMs) return false;
+      lastFlushAt = now;
+      data.meta.last_seen_at = now;
+      if (data.active) data.active.updated_at = now;
+      try {
+        var str = JSON.stringify(serializeData());
+        store.setItem(cfg.storageKey, str);
+        storageOK = true;
+        return true;
+      } catch (e) {
+        storageOK = false;
+        return false;
+      }
+    }
+
+    /* ---------- session shape ---------- */
+    function publicSession(s) {
+      return {
+        session_id: s.session_id,
+        schema: SCHEMA,
+        started_at: s.started_at,
+        ended_at: s.ended_at,
+        day: s.day,
+        playtime_sec: Math.floor(s.active_ms / 1000),
+        active_ms: Math.round(s.active_ms),
+        first_3m_alive: s.first_3m_alive,
+        first_3m_at_sec: s.first_3m_at_sec,
+        tab_dwell_ms: cloneMap(s.tab_dwell_ms),
+        loop_actions: cloneMap(s.loop_actions),
+        loop_total: s.loop_total,
+        first_action_sec: s.first_action_sec,
+        last_action: s.last_action ? copyJson(s.last_action) : null,
+        exit_reason: s.exit_reason,
+        d1_return: s.d1_return,
+        d7_return: s.d7_return,
+        action_log: copyJson(s.action_log) || []
+      };
+    }
+
+    function liveSnapshot() {
+      var s = data.active;
+      if (!s) return null;
+      var pub = publicSession(s);
+      var dwell = Math.max(0, s.active_ms - s._tab_since_ms);
+      if (dwell > 0) pub.tab_dwell_ms[s._tab] = (pub.tab_dwell_ms[s._tab] || 0) + Math.round(dwell);
+      pub.status = 'active';
+      pub.current_tab = s._tab;
+      pub.hidden = !!s.hidden;
+      pub.updated_at = s.updated_at;
+      return pub;
+    }
+
+    /* ---------- session lifecycle ---------- */
+    function makeSessionId(now, day) {
+      data.meta.seq = (data.meta.seq || 0) + 1;
+      var chars = 'abcdefghijklmnopqrstuvwxyz0123456789', r = '';
+      for (var i = 0; i < 4; i++) r += chars.charAt(Math.floor(rnd() * chars.length));
+      return 'pt-' + day.replace(/-/g, '') + '-' + data.meta.seq.toString(36) + '-' + r;
+    }
+
+    function startSession(atMs) {
+      var now = isNum(atMs) ? atMs : nowMs();
+      var day = dayKey(now);
+      var m = data.meta;
+      var d1 = null, d7 = null;
+      if (m.last_play_day) {
+        if (m.last_play_day === day) {
+          d1 = 0; d7 = 0;
+        } else {
+          var yKey = dayKey(now - DAY_MS);
+          var w7Key = dayKey(now - 7 * DAY_MS);
+          d1 = (m.last_play_day === yKey) ? 1 : 0;
+          m.d1_eligible = (m.d1_eligible || 0) + 1;
+          if (d1) m.d1_return = (m.d1_return || 0) + 1;
+          d7 = (m.last_play_day === w7Key) ? 1 : 0;
+          m.d7_eligible = (m.d7_eligible || 0) + 1;
+          if (d7) m.d7_return = (m.d7_return || 0) + 1;
+        }
+      }
+      m.last_play_day = day;
+      if (!isNum(m.first_seen_at)) m.first_seen_at = now;
+      var s = {
+        session_id: makeSessionId(now, day),
+        schema: SCHEMA,
+        started_at: now,
+        ended_at: null,
+        day: day,
+        updated_at: now,
+        active_ms: 0,
+        first_3m_alive: null,
+        first_3m_at_sec: null,
+        tab_dwell_ms: {},
+        loop_actions: {},
+        loop_total: 0,
+        first_action_sec: null,
+        last_action: null,
+        exit_reason: null,
+        d1_return: d1,
+        d7_return: d7,
+        action_log: [],
+        _tab: cfg.defaultTab,
+        _tab_since_ms: 0,
+        _last_tick_at: now,
+        hidden: false,
+        hidden_at: 0
+      };
+      data.active = s;
+      emit('session_start', publicSession(s));
+      return s;
+    }
+
+    function finalize(s, exitReason, endAt, quiet) {
+      // 남은 탭 체류 확정
+      var dwell = Math.max(0, s.active_ms - s._tab_since_ms);
+      if (dwell > 0) s.tab_dwell_ms[s._tab] = (s.tab_dwell_ms[s._tab] || 0) + Math.round(dwell);
+      s._tab_since_ms = s.active_ms;
+      if (s.first_3m_alive === null) s.first_3m_alive = false;
+      s.exit_reason = exitReason;
+      s.ended_at = Math.max(s.started_at, Math.round(isNum(endAt) ? endAt : s.updated_at));
+      s.updated_at = s.ended_at;
+
+      var m = data.meta;
+      m.sessions_total = (m.sessions_total || 0) + 1;
+      m.playtime_total_ms = (m.playtime_total_ms || 0) + s.active_ms;
+      m.first_3m_measured_total = (m.first_3m_measured_total || 0) + 1;
+      if (s.first_3m_alive) m.first_3m_alive_total = (m.first_3m_alive_total || 0) + 1;
+      addMap(m.loop_actions_total, s.loop_actions);
+      addMap(m.tab_dwell_ms_total, s.tab_dwell_ms);
+      m.exit_reason_total[exitReason] = (m.exit_reason_total[exitReason] || 0) + 1;
+      if (!isObj(m.days)) m.days = {};
+      var dd = m.days[s.day] || (m.days[s.day] = { playtime_ms: 0, sessions: 0 });
+      dd.playtime_ms += s.active_ms;
+      dd.sessions += 1;
+      var keys = Object.keys(m.days).sort();
+      while (keys.length > 31) { delete m.days[keys.shift()]; }
+
+      var pub = publicSession(s);
+      data.sessions.push(pub);
+      if (data.sessions.length > cfg.maxSessions) data.sessions.splice(0, data.sessions.length - cfg.maxSessions);
+      data.active = null;
+      if (!quiet) emit('session_end', pub);
+      return pub;
+    }
+
+    /* ---------- public API ---------- */
+    function tick(dtMs) {
+      var now = nowMs();
+      if (!data.active) startSession(now);
+      var s = data.active;
+
+      if (s.hidden) {
+        // 숨김 중 tick 은 체류를 늘리지 않는다.
+        return liveSnapshot();
+      }
+
+      // 1) 비정상 공백(잠자기·프로세스 정지 등) → 비활성 타임아웃으로 세션 분리
+      var gap = now - s._last_tick_at;
+      if (gap > cfg.idleGapMs) {
+        finalize(s, 'inactive_timeout', s._last_tick_at, false);
+        startSession(now);
+        s = data.active;
+        // 이번 tick 의 dt 는 새 세션에 적립한다 (아래 공통 경로).
+      }
+
+      // 2) 자정(날짜) 경계 → 세션 분리 (D1 계산을 깨끗하게)
+      var today = dayKey(now);
+      if (today !== s.day) {
+        finalize(s, 'day_rollover', now, false);
+        startSession(now);
+        s = data.active;
+      }
+
+      var dt;
+      if (isNum(dtMs)) {
+        dt = Math.max(0, Math.min(dtMs, cfg.maxTickStepMs));
+      } else {
+        dt = Math.max(0, Math.min(gap, cfg.maxTickStepMs));
+      }
+      if (dt > 0) {
+        s.active_ms += dt;
+        var f3 = cfg.first3mSec * 1000;
+        if (s.first_3m_alive === null && s.active_ms >= f3) {
+          s.first_3m_alive = true;
+          s.first_3m_at_sec = cfg.first3mSec;
+          emit('first3m_reached', { session_id: s.session_id, playtime_sec: Math.floor(s.active_ms / 1000) });
+        }
+      }
+      s._last_tick_at = now;
+      s.updated_at = now;
+      if (now - lastFlushAt >= cfg.flushIntervalMs) persist(false);
+      return liveSnapshot();
+    }
+
+    function recordAction(type, meta) {
+      var t = normalizeActionType(type);
+      if (!t) return null;
+      var now = nowMs();
+      if (!data.active) startSession(now);
+      var s = data.active;
+      s.loop_actions[t] = (s.loop_actions[t] || 0) + 1;
+      s.loop_total += 1;
+      if (s.first_action_sec === null) s.first_action_sec = round1(s.active_ms / 1000);
+      var entry = { type: t, tab: s._tab, at: now, playtime_sec: round1(s.active_ms / 1000) };
+      if (isObj(meta)) {
+        if (typeof meta.detail === 'string') entry.detail = meta.detail.slice(0, 32);
+        if (isNum(meta.value)) entry.value = meta.value;
+      }
+      s.last_action = { type: entry.type, tab: entry.tab, at: entry.at, playtime_sec: entry.playtime_sec };
+      s.action_log.push({ t: entry.playtime_sec, a: entry.type, tab: entry.tab });
+      if (s.action_log.length > cfg.maxActionLog) s.action_log.shift();
+      s.updated_at = now;
+      if (cfg.trackActions) emit('action', entry);
+      if (now - lastFlushAt >= cfg.flushIntervalMs) persist(false);
+      return entry;
+    }
+
+    function onTabChange(tab) {
+      var name = normalizeTab(tab);
+      var now = nowMs();
+      if (!data.active) {
+        startSession(now);
+        data.active._tab = name;
+        data.active._tab_since_ms = 0;
+        data.active.updated_at = now;
+        persist(true);
+        return { session_id: data.active.session_id, from: null, tab: name, dwell_ms: 0 };
+      }
+      var s = data.active;
+      if (name === s._tab) {
+        return { session_id: s.session_id, from: name, tab: name, dwell_ms: 0 };
+      }
+      var from = s._tab;
+      var dwell = Math.max(0, s.active_ms - s._tab_since_ms);
+      if (dwell > 0) s.tab_dwell_ms[from] = (s.tab_dwell_ms[from] || 0) + Math.round(dwell);
+      s._tab = name;
+      s._tab_since_ms = s.active_ms;
+      s.updated_at = now;
+      persist(true);
+      return { session_id: s.session_id, from: from, tab: name, dwell_ms: Math.round(dwell) };
+    }
+
+    function onVisibility(hidden) {
+      var now = nowMs();
+      hidden = !!hidden;
+      if (hidden) {
+        var s = data.active;
+        if (!s || s.hidden) { persist(true); return liveSnapshot(); }
+        s.hidden = true;
+        s.hidden_at = now;
+        s.updated_at = now;
+        persist(true);
+        emit('visibility_hidden', { session_id: s.session_id, playtime_sec: Math.floor(s.active_ms / 1000) });
+        return liveSnapshot();
+      }
+      // visible
+      if (!data.active) { startSession(now); persist(true); return liveSnapshot(); }
+      var a = data.active;
+      if (a.hidden) {
+        var away = now - a.hidden_at;
+        a.hidden = false;
+        a._last_tick_at = now;
+        if (away >= cfg.hiddenGraceMs) {
+          finalize(a, 'tab_hidden', a.hidden_at, false);
+          startSession(now);
+          persist(true);
+          return liveSnapshot();
+        }
+        // 짧은 전환(grace 미만): 같은 세션 계속, 자리 비운 시간은 0
+        persist(true);
+        return liveSnapshot();
+      }
+      persist(true);
+      return liveSnapshot();
+    }
+
+    function endSession(reason) {
+      var now = nowMs();
+      var s = data.active;
+      if (!s) return null;
+      var why = normalizeExitReason(reason);
+      var endAt = (why === 'pagehide' || why === 'tab_hidden') && s.hidden && s.hidden_at ? s.hidden_at : now;
+      if (why === 'inactive_timeout' && s._last_tick_at) endAt = s._last_tick_at;
+      var pub = finalize(s, why, endAt, false);
+      persist(true);
+      return pub;
+    }
+
+    function getSession() { return liveSnapshot(); }
+    function getSessions() { return copyJson(data.sessions) || []; }
+
+    function getSummary() {
+      var now = nowMs();
+      var m = data.meta;
+      var live = liveSnapshot();
+      var all = data.sessions.concat(live ? [live] : []);
+      var totalMs = (m.playtime_total_ms || 0) + (data.active ? data.active.active_ms : 0);
+      var sessionCount = (m.sessions_total || 0) + (data.active ? 1 : 0);
+      var secs = [];
+      for (var i = 0; i < all.length; i++) secs.push(all[i].active_ms / 1000);
+      secs.sort(function (x, y) { return x - y; });
+      var median = null;
+      if (secs.length) {
+        var mid = Math.floor(secs.length / 2);
+        median = (secs.length % 2) ? secs[mid] : (secs[mid - 1] + secs[mid]) / 2;
+      }
+      var loopTotals = cloneMap(m.loop_actions_total);
+      var tabTotals = cloneMap(m.tab_dwell_ms_total);
+      if (live) { addMap(loopTotals, live.loop_actions); addMap(tabTotals, live.tab_dwell_ms); }
+      var loopTotal = sumValues(loopTotals);
+      var totalSec = totalMs / 1000;
+      var measured = m.first_3m_measured_total || 0;
+      var alive = m.first_3m_alive_total || 0;
+      var days = {};
+      if (isObj(m.days)) for (var dk in m.days) if (Object.prototype.hasOwnProperty.call(m.days, dk)) days[dk] = { playtime_ms: m.days[dk].playtime_ms, sessions: m.days[dk].sessions };
+      if (data.active) {
+        var ld = days[data.active.day] || (days[data.active.day] = { playtime_ms: 0, sessions: 0 });
+        ld.playtime_ms += data.active.active_ms;
+        ld.live_active_ms = Math.round(data.active.active_ms);
+      }
+      var exitReasons = cloneMap(m.exit_reason_total);
+      var eligible1 = m.d1_eligible || 0, ret1 = m.d1_return || 0;
+      var eligible7 = m.d7_eligible || 0, ret7 = m.d7_return || 0;
+      return {
+        schema: SCHEMA,
+        version: VERSION,
+        generated_at: now,
+        sessions_completed: m.sessions_total || 0,
+        active_session: live,
+        total_playtime_sec: round1(totalMs / 1000),
+        avg_session_sec: sessionCount ? round1(totalMs / sessionCount / 1000) : 0,
+        median_session_sec: median === null ? 0 : round1(median),
+        longest_session_sec: secs.length ? Math.round(secs[secs.length - 1]) : 0,
+        first_3m: { measured: measured, alive: alive, rate: measured ? round3(alive / measured) : null, threshold_sec: cfg.first3mSec },
+        tab_dwell_ms: tabTotals,
+        loop_actions: loopTotals,
+        loop_actions_total: loopTotal,
+        loop_actions_per_session: sessionCount ? round2(loopTotal / sessionCount) : 0,
+        actions_per_min: totalSec > 0 ? round2(loopTotal / (totalSec / 60)) : 0,
+        exit_reasons: exitReasons,
+        last_action: live ? live.last_action : (data.sessions.length ? copyJson(data.sessions[data.sessions.length - 1].last_action) : null),
+        last_session: live || (data.sessions.length ? copyJson(data.sessions[data.sessions.length - 1]) : null),
+        d1: { eligible: eligible1, returns: ret1, rate: eligible1 ? round3(ret1 / eligible1) : null },
+        d7: { eligible: eligible7, returns: ret7, rate: eligible7 ? round3(ret7 / eligible7) : null },
+        days: days,
+        first_seen_at: m.first_seen_at,
+        last_play_day: m.last_play_day,
+        last_seen_at: m.last_seen_at,
+        storage_ok: storageOK,
+        storage_key: cfg.storageKey,
+        config: {
+          first3mSec: cfg.first3mSec,
+          maxTickStepMs: cfg.maxTickStepMs,
+          idleGapMs: cfg.idleGapMs,
+          hiddenGraceMs: cfg.hiddenGraceMs,
+          maxSessions: cfg.maxSessions,
+          maxActionLog: cfg.maxActionLog,
+          defaultTab: cfg.defaultTab
+        }
+      };
+    }
+
+    function exportData() { return copyJson(serializeData()); }
+    function exportJSON() { return JSON.stringify(serializeData()); }
+
+    function importData(input) {
+      var parsed = input;
+      if (typeof input === 'string') { try { parsed = JSON.parse(input); } catch (e) { return false; } }
+      if (!isObj(parsed) || parsed.v !== SCHEMA) return false;
+      data = freshData();
+      data.meta = normalizeMeta(parsed.meta);
+      if (Array.isArray(parsed.sessions)) {
+        for (var i = 0; i < parsed.sessions.length; i++) {
+          var s = normalizeStoredSession(parsed.sessions[i]);
+          if (s) data.sessions.push(s);
+        }
+        if (data.sessions.length > cfg.maxSessions) data.sessions.splice(0, data.sessions.length - cfg.maxSessions);
+      }
+      if (isObj(parsed.active) && typeof parsed.active.session_id === 'string' && parsed.active.session_id) {
+        var live = reviveActive(parsed.active);
+        if (live) data.active = live;
+      }
+      persist(true);
+      return true;
+    }
+
+    function resetForTest() {
+      try { store.removeItem(cfg.storageKey); } catch (e) {}
+      data = freshData();
+      storageOK = true;
+      lastFlushAt = 0;
+      return getSummary();
+    }
+
+    function configure(patch) {
+      if (!isObj(patch)) return getSummary();
+      var storageChanged = false, keyChanged = false;
+      if (isObj(patch.adapter)) {
+        if (typeof patch.adapter.now === 'function') adapter.now = patch.adapter.now;
+        if (typeof patch.adapter.rng === 'function') adapter.rng = patch.adapter.rng;
+        if (typeof patch.adapter.track === 'function') adapter.track = patch.adapter.track;
+        if (patch.adapter.storage) { store = patch.adapter.storage; storageChanged = true; }
+      }
+      if (patch.storage) { store = patch.storage; storageChanged = true; }
+      for (var pk in patch) {
+        if (!Object.prototype.hasOwnProperty.call(patch, pk)) continue;
+        if (pk === 'adapter' || pk === 'storage') continue;
+        if (pk === 'storageKey') { keyChanged = keyChanged || patch.storageKey !== cfg.storageKey; cfg.storageKey = String(patch.storageKey); continue; }
+        if (Object.prototype.hasOwnProperty.call(DEFAULTS, pk)) cfg[pk] = patch[pk];
+      }
+      if (cfg.tzOffsetMin !== null && !isNum(cfg.tzOffsetMin)) cfg.tzOffsetMin = null;
+      cfg.maxSessions = Math.max(1, Math.floor(clampNum(cfg.maxSessions, 1, 500, DEFAULTS.maxSessions)));
+      cfg.maxActionLog = Math.max(1, Math.floor(clampNum(cfg.maxActionLog, 1, 200, DEFAULTS.maxActionLog)));
+      cfg.flushIntervalMs = clampNum(cfg.flushIntervalMs, 0, 3600000, DEFAULTS.flushIntervalMs);
+      if (storageChanged || keyChanged) { data = freshData(); load(); }
+      return getSummary();
+    }
+
+    function flush() { return persist(true); }
+
+    load();
+    lastFlushAt = nowMs();
+
+    return {
+      VERSION: VERSION,
+      SCHEMA: SCHEMA,
+      startSession: function (at) { if (data.active) return liveSnapshot(); return publicSession(startSession(at)); },
+      tick: tick,
+      recordAction: recordAction,
+      onTabChange: onTabChange,
+      onVisibility: onVisibility,
+      endSession: endSession,
+      getSession: getSession,
+      getSessions: getSessions,
+      getSummary: getSummary,
+      flush: flush,
+      exportData: exportData,
+      exportJSON: exportJSON,
+      importData: importData,
+      resetForTest: resetForTest,
+      configure: configure
+    };
+  }
+
+  return {
+    version: VERSION,
+    SCHEMA: SCHEMA,
+    STORAGE_KEY: STORAGE_KEY,
+    EXIT_REASONS: EXIT_REASONS.slice(),
+    LOOP_ACTION_TYPES: LOOP_ACTION_TYPES.slice(),
+    DEFAULTS: copyJson(DEFAULTS),
+    create: createPlaytimeTelemetry
+  };
+});
+</script>
 <script>/* ============================================================
    메타버스 쌀먹 타이쿤 — i18n (KR / EN / JP) + 테마(스킨) 정의
    ============================================================ */
@@ -3242,6 +4018,74 @@ Object.assign(I18N.jp, {
   adNeedOffline: '先にオフライン収穫を貯めてください',
   adOffline2x: '広告2倍収穫! +{n}🪙',
   adOffline2xVip: '2倍即時収穫! +{n}🪙'
+});
+
+/* ---- v2.6 ②③ i18n (KR/EN/JP 20키 대칭 · 기존 블록 무변경) ---- */
+Object.assign(I18N.kr, {
+    v26Goal1: '⛏ 캐기 — 광석 1개 부수기',
+    v26Goal2: '📈 속보 한 판 — 롱/숏 골라 10초 버티기',
+    v26Goal3: '🌾 익은 작물 1개 수확 — 농장 탭',
+    v26Goal4: '🛠 곡괭이 강화 Lv.1 — 85🪙',
+    v26Goal5: '📋 첫 보상 받기 — 출석 또는 미션',
+    v26GoalStepDone: '✅ 목표 달성 {n}/5',
+    v26GoalDoneToast: '🎉 첫 목표 5단계 완주! 오늘의 할 일은 퀘스트 탭에',
+    v26GoalNext: '다음: {m} ({p}/{t})',
+    v26GoalClaimReady: '다음: {m} — 퀘스트 탭에서 받기',
+    v26GoalChestReady: '다음: 일일 상자 받기 — 퀘스트 탭',
+    v26GoalAllDone: '오늘 목표 완료! 내일 또 봐요',
+    v26NextNews: '다음 속보 {t}',
+    v26BonusTime: '보너스 타임 {t}',
+    v26MiniGold: '💰 황금 광맥! 20초 동안 노드 골드 ×2',
+    v26MiniFarm: '🌾 풍년! 30초 동안 작물 성장 ×1.5',
+    v26MiniHot: '📈 속보 호황! 다음 속보 1판 점수 ×1.5',
+    v26D1Banner: '어제 이어서: 오늘 첫 속보 한 판 점수 ×1.5',
+    v26MiniHotTag: '속보 호황 ×1.5',
+    v26D1Tag: '복귀 보너스 ×1.5',
+    v26BonusTag: '보너스 타임 ×1.3'
+});
+Object.assign(I18N.en, {
+    v26Goal1: '⛏ Mine — break 1 ore node',
+    v26Goal2: '📈 News Duel — pick & hold 10s',
+    v26Goal3: '🌾 Harvest 1 ripe crop (Farm)',
+    v26Goal4: '🛠 Upgrade pickaxe Lv.1 (85🪙)',
+    v26Goal5: '📋 Claim 1 reward (check-in/mission)',
+    v26GoalStepDone: '✅ Goal {n}/5 done',
+    v26GoalDoneToast: '🎉 5 goals complete! Check Quest tab',
+    v26GoalNext: 'Next: {m} ({p}/{t})',
+    v26GoalClaimReady: 'Next: {m} — claim in Quest tab',
+    v26GoalChestReady: 'Next: claim daily chest — Quest tab',
+    v26GoalAllDone: 'All done today! See you tomorrow',
+    v26NextNews: 'Next news {t}',
+    v26BonusTime: 'Bonus time {t}',
+    v26MiniGold: '💰 Golden vein! Node gold ×2 for 20s',
+    v26MiniFarm: '🌾 Bumper crop! Growth ×1.5 for 30s',
+    v26MiniHot: '📈 News boom! Next duel score ×1.5',
+    v26D1Banner: 'Welcome back: first duel today ×1.5',
+    v26MiniHotTag: 'News boom ×1.5',
+    v26D1Tag: 'Welcome back ×1.5',
+    v26BonusTag: 'Bonus time ×1.3'
+});
+Object.assign(I18N.jp, {
+    v26Goal1: '⛏ 掘る — 鉱石を1つ壊す',
+    v26Goal2: '📈 速報一戦 — ロング/ショートで10秒',
+    v26Goal3: '🌾 熟した作物を1つ収穫 (農場)',
+    v26Goal4: '🛠 つるはし強化 Lv.1 (85🪙)',
+    v26Goal5: '📋 初報酬を受取 (出席/ミッション)',
+    v26GoalStepDone: '✅ 目標達成 {n}/5',
+    v26GoalDoneToast: '🎉 最初の5目標クリア! クエストタブへ',
+    v26GoalNext: '次: {m} ({p}/{t})',
+    v26GoalClaimReady: '次: {m} — クエストタブで受取',
+    v26GoalChestReady: '次: デイリー箱を受取 — クエストタブ',
+    v26GoalAllDone: '今日の目標完了! また明日',
+    v26NextNews: '次の速報 {t}',
+    v26BonusTime: 'ボーナスタイム {t}',
+    v26MiniGold: '💰 金鉱脈! 20秒間ノードゴールド×2',
+    v26MiniFarm: '🌾 豊作! 30秒間作物の成長×1.5',
+    v26MiniHot: '📈 速報好況! 次の速報1戦スコア×1.5',
+    v26D1Banner: '昨日の続き: 今日最初の速報1戦スコア×1.5',
+    v26MiniHotTag: '速報好況 ×1.5',
+    v26D1Tag: '復帰ボーナス ×1.5',
+    v26BonusTag: 'ボーナスタイム ×1.3'
 });
 
 /* ============================================================
@@ -5008,6 +5852,7 @@ function mulberry32(a){ return function(){ a |= 0; a = (a + 0x6D2B79F5) | 0; let
 function hashStr(s){ let h = 2166136261; for (let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 function gauss(){ let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
 function uuid(){ try { if (crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {} return 'd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+let PT = null;   // v2.6 ①: 체류 계측 인스턴스(init 에서 생성 · 세이브와 분리된 ssalmeok_playtime_v1 키)
 
 // ---------- i18n ----------
 let lang = 'kr';
@@ -5061,7 +5906,8 @@ function defaultP1(){
     saal: 0, saalDay: '', saalToday: 0, saalTotal: 0,
     stake: 0, stakeDay: '', stakeCount: 0,
     mis: { day: '', prog: { mine: 0, ndwin: 0, trade: 0 }, claimed: [], chestClaimed: false },
-    att: { lastClaim: '', streak: 0 }
+    att: { lastClaim: '', streak: 0 },
+    goal: { step: 0, done: false, doneAt: 0 }   // v2.6 ②: 첫 30초→5단계 목표 체인(계정당 1회 · 영구)
   };
 }
 function p1Num(v, d){ return (typeof v === 'number' && isFinite(v)) ? v : d; }
@@ -5095,6 +5941,11 @@ function normalizeP1(raw){
   if (raw.att && typeof raw.att === 'object'){
     d.att.lastClaim = typeof raw.att.lastClaim === 'string' ? raw.att.lastClaim : '';
     d.att.streak = clamp(Math.round(p1Num(raw.att.streak, 0)), 0, 7);
+  }
+  if (raw.goal && typeof raw.goal === 'object'){   // v2.6 ②: 목표 체인 진행(없으면 0부터)
+    d.goal.step = clamp(Math.round(p1Num(raw.goal.step, 0)), 0, 5);
+    d.goal.done = !!raw.goal.done || d.goal.step >= 5;
+    d.goal.doneAt = Math.max(0, p1Num(raw.goal.doneAt, 0));
   }
   return d;
 }
@@ -5474,6 +6325,7 @@ async function adUse(kind){
   sfx.ensure();
   if (adInstant(kind)){
     const ok = adApply(kind);
+    if (ok) trackAction('ad');
     if (ok) toast(t('adVipSkipToast'), 1700);
     return { ok, skipped: true, method: 'vip-skip' };
   }
@@ -5485,6 +6337,7 @@ async function adUse(kind){
   adBusy = false; adSim.active = false;
   if (!res || res.success !== true){ toast(t('adFailToast', { r: (res && res.reason) || 'denied' }), 1900); sfx.play('err'); return { ok: false, reason: (res && res.reason) || 'failed' }; }
   const ok = adApply(kind);
+  if (ok) trackAction('ad');
   return { ok, method: res.method || 'adapter' };
 }
 let p1Tick = 0;
@@ -5546,6 +6399,7 @@ function p1ClaimMission(id){
   sfx.play('quest'); shake(3);
   toast(t('p1MissionClaimed', { n: rw }), 1700);
   offerRequest('season');
+  trackAction('claim');
   saveState();
   return true;
 }
@@ -5563,6 +6417,7 @@ function p1ClaimChest(){
   spawnFloat(player.x, player.y - 72, t('p1SaalGain', { n: rwC }), '#fff3cf', 18, 'crit');
   toast(t('p1ChestToast', { n: rwC }), 2000);
   offerRequest('season');
+  trackAction('claim');
   saveState();
   return true;
 }
@@ -5586,6 +6441,7 @@ function p1ClaimAtt(){
   addRing(player.x, player.y - 10, '#ffd35c', 100, 5, 0.45);
   toast(t('p1AttToast', { d, n: rw }), 1900);
   offerRequest('season');
+  trackAction('claim');
   saveState();
   return true;
 }
@@ -5686,9 +6542,12 @@ function ndSettle(early){
   const magB = dirOK ? Math.min(80, Math.round(mag * 8)) : 0;
   const earlyB = dirOK ? Math.round(Math.round((10 - tExit) * 4) * (1 + ((_p1b && _p1b.harvestTiming) || 0))) : 0;
   const typB = (dirOK && mag >= 7) ? Math.round(50 * (1 + ((_p1b && _p1b.scoopBonus) || 0))) : 0;
-  const score = dirOK ? Math.round((base + magB + earlyB + typB) * (1 + ((_p1b && _p1b.newsScore) || 0)) * comboMult) : ND_SKIP_ADD;
+  const _v26 = v26NewsMult();   // v2.6 ③: 속보 호황 ×1.5 · 보너스 타임 ×1.3 · D1 복귀 ×1.5 (중첩 시 최대 1개만)
+  const score = dirOK ? Math.round((base + magB + earlyB + typB) * (1 + ((_p1b && _p1b.newsScore) || 0)) * comboMult * _v26.mult) : ND_SKIP_ADD;
+  if (dirOK && _v26.mult > 1) v26ConsumeNews(_v26.mult);
   const comboAfter = dirOK ? Math.min(10, comboBefore + 1) : 0;
   p1.nd.combo = comboAfter;
+  if (dirOK && comboAfter >= 2) v26Mini.bonusT = 20;   // v2.6 ③-3: 2연승↑ 승리 → 보너스 타임 20초(다음 속보 1판 ×1.3)
   if (dirOK){ addSeasonPts(6, true); if (comboAfter >= 2) offerRequest('fee'); }
   p1.nd.plays = (p1.nd.plays || 0) + 1;
   p1.nd.today = (p1.nd.today || 0) + 1;
@@ -5718,10 +6577,12 @@ function ndSettle(early){
   nd.result = {
     dirOK, pick: nd.pick, asset: nd.asset, cardKey: nd.card ? nd.card.key : '', up: nd.up,
     entry, exit: px, mag, tExit, early: !!early, base, magB, earlyB, typB, special: typB > 0,
-    comboBefore, comboAfter, comboMult, score, saalGain, milestone, milestoneGain, stakeEff, stakePay, misDone
+    comboBefore, comboAfter, comboMult, score, saalGain, milestone, milestoneGain, stakeEff, stakePay, misDone,
+    v26Mult: _v26.mult, v26Kind: _v26.kind, v26BonusNext: (dirOK && comboAfter >= 2) ? 20 : 0   // v2.6 ③-3
   };
   nd.st = 'result'; nd.left = 1.8;
   p1bOnNewsDuel(nd.result);
+  trackAction('news_duel'); if (dirOK) trackAction('news_win');
   // 결과 파티클 · 숫자 팝업 · 스낵바 피드백
   if (dirOK){
     sfx.play('fanfare');
@@ -5986,6 +6847,8 @@ function countryCode(){
 }
 window.addEventListener('beforeunload', persistNow);
 window.addEventListener('pagehide', persistNow);
+window.addEventListener('beforeunload', () => { if (PT) PT.endSession('beforeunload'); });   // v2.6 ①: 모듈이 pagehide 로 정규화
+window.addEventListener('pagehide', () => { if (PT) PT.endSession('pagehide'); });
 
 // ---------- seasons / quests ----------
 function seasonInfo(){
@@ -6143,6 +7006,7 @@ function goldMult(kind){
   if (kind === 'node' && boostActive()) m *= 2;                      // v2.4 스타터 응원팩 30분 부스터 ×2
   { const _b = p1bB(); if (_b && _b.allGold) m *= (1 + _b.allGold); }   // v2.5: P1-B 전체 골드 +%
   if (p1bNewsBoostLeft() > 0) m *= 2;                                // v2.5: P1-B 교환소 「속보 부스트」 15분 골드 ×2
+  if (kind === 'node' && v26Mini && v26Mini.goldT > 0) m *= 2;       // v2.6 ③-2: 미니 이벤트 「황금 광맥」 20초 노드 골드 ×2
   return m;
 }
 function harvestMult(){ return BC.harvestMult(passives().harvest + regressBonus().harvest, state.style, piLv()); }
@@ -6175,6 +7039,7 @@ function petPi(){
   if (clock - state.pi.petAt < 2.2){ toast(t('piPetWait'), 900); sfx.play('err'); return; }
   const got = addFam(B.pi.dailyPet);
   if (got > 0) p1bOnPet();
+  if (got > 0) trackAction('pet');
   state.pi.petAt = clock;
   if (got > 0){
     toast(t('piPetDone', { n: got }), 1300);
@@ -6317,6 +7182,7 @@ function doGacha(n){
   else if (best === 'R'){ sfx.play('quest'); }
   else sfx.play('coin');
   checkCodexMilestones();
+  trackAction('gacha');
   updateNetWorth(); saveState();
 }
 
@@ -6339,6 +7205,7 @@ function buyUpgrade(key){
   }
   if (state.gold < cost){ toast(t('tNoGold')); sfx.play('err'); return; }
   state.gold -= cost; state.up[key] = lv + 1; state.invested = (state.invested || 0) + cost;
+  trackAction('upgrade');
   const wasOn = syn().list.map(d => d.on);
   toast(t('tUpgraded', { a: t(meta.nameKey), n: lv + 2 }));
   sfx.play('upgrade'); shake(5);
@@ -6454,6 +7321,7 @@ function doPrestige(){
   sfx.play('bossDown'); shake(12); flash('255,230,150', 0.4, 0.5);
   addRing(player.x, player.y - 10, '#ffd35c', 160, 6, 0.7); addRing(player.x, player.y - 10, '#ffffff', 110, 4, 0.5);
   addParticles(player.x, player.y - 20, 46, '#ffd35c', 280, 5, 80);
+  trackAction('prestige');
   updateNetWorth(); saveState();
   try { if (window.__SLGA) window.__SLGA.track('ending', { kind: 'prestige', run: state.prestige.count, points: state.prestige.points, net_worth: __slNetBefore }); } catch (e) {}
   return true;
@@ -6608,6 +7476,7 @@ function breakNode(n, isAuto, crit, bonusMult){
   addFam(B.pi.perBreak);
   addQuest('mine', 1);
   p1Progress('mine', 1);
+  trackAction('mine');
   if (drops.gem) addQuest('gem', drops.gem);
   if (isAuto) addQuest('auto', drops.gold);
   trackIncome(drops.gold + (drops.ore || 0) * market.ore.price + (drops.gem || 0) * market.gem.price);
@@ -6627,6 +7496,7 @@ function harvestPlot(p, crit){
   sfx.play(crit ? 'crit' : 'harvest', { combo });
   addFam(B.pi.perHarvest);
   p1bOnHarvest(p.crop, qty);
+  trackAction('harvest');
   updateNetWorth(); saveState();
 }
 function spawnBoss(){
@@ -6653,6 +7523,7 @@ function killBoss(){
   toast(t('bossDownToast', { g: fmt(gold) }), 2400);
   addFam(B.pi.perBoss);
   addQuest('boss', 1);
+  trackAction('boss');
   trackIncome(gold + (B.boss.gem || 0) * market.gem.price);
   addSeasonPts(4, true);
   updateNetWorth(); saveState();
@@ -6682,6 +7553,7 @@ function buy(asset, qty){
   state.inv[asset] = (state.inv[asset] || 0) + qty;
   state.basis[asset] = (state.basis[asset] || 0) + cost;
   state.stats.trades++; addQuest('trade', 1); p1Progress('trade', 1); addFam(B.pi.perTrade);
+  trackAction('trade');
   toast(t('tBought', { a: assetName(asset), n: qty, f: feePct(asset) }), 1300);
   sfx.play('buy'); shake(1.5);
   spawnFloat(player.x, player.y - 46, '🛒 -' + fmt(cost), '#7fd0ff', 13);
@@ -6699,6 +7571,7 @@ function sell(asset, qty){
   state.inv[asset] = have - qty;
   state.basis[asset] = Math.max(0, (state.basis[asset] || 0) - avg * qty);
   state.stats.trades++; addQuest('trade', 1); p1Progress('trade', 1); addFam(B.pi.perTrade);
+  trackAction('trade');
   toast(t('tSold', { a: assetName(asset), n: qty, g: fmt(gain), f: feePct(asset) }), 1300);
   sfx.play('sell'); sfx.play('coinChime'); shake(3); hitstop = Math.max(hitstop, 0.02);
   addParticles(player.x, player.y - 24, 16, '#ffd35c', 180, 4, 80);
@@ -6724,6 +7597,7 @@ function sellAllCrop(key){
   trackIncome(gain);
   addSeasonPts(1, true);
   if (fee > 0) offerRequest('fee');
+  trackAction('trade');
   updateNetWorth(); saveState();
 }
 function toggleGrow(key){
@@ -6752,6 +7626,7 @@ function claimQuest(id){
     spawnFloat(player.x, player.y - 46, '✅ +' + rw + '🪙', '#ffd35c', 15);
   }
   sfx.play('quest'); shake(4);
+  trackAction('claim');
   updateNetWorth(); saveState();
 }
 
@@ -6775,6 +7650,7 @@ function claimDaily(){
   toast(t('dailyClaimed', { d: streak, g: rw.gold }), 1900); sfx.play('daily'); shake(3);
   spawnFloat(player.x, player.y - 52, '+' + rw.gold + '🪙', '#ffd35c', 17, 'gold');
   addParticles(player.x, player.y - 20, 18, '#ffd35c', 150, 4, 60);
+  trackAction('claim');
   updateNetWorth(); saveState();
 }
 const CODEX_MILESTONES = [{ n: 4, gold: 200 }, { n: 8, gold: 500 }, { n: 12, gold: 1200 }];
@@ -7157,6 +8033,7 @@ function toast(text, dur){
 function setTab(name){
   if (!['market', 'farm', 'upgrade', 'quest', 'rank'].includes(name)) return;
   activeTab = name;
+  if (PT) PT.onTabChange(name);   // v2.6 ①: 탭별 체류(tab_dwell_ms) 확정
   if (name === 'rank' && Date.now() - rankLastFetch > 8000) fetchRank();
 }
 function setLang(l){
@@ -8069,6 +8946,8 @@ function drawNewsDuel(){
       if (res.stakeEff > 0) pts.push(res.stakePay > 0 ? t('ndStakeWin', { g: fmt(res.stakePay) }) : t('ndStakeLose', { g: fmt(res.stakeEff) }));
       if (res.milestone) pts.push(t('ndMilestoneLine', { n: res.milestoneGain }));
       if (res.misDone) pts.push(t('p1MissionReadyTag'));
+      if (res.v26Kind) pts.push(t(res.v26Kind === 'hot' ? 'v26MiniHotTag' : res.v26Kind === 'd1' ? 'v26D1Tag' : 'v26BonusTag'));   // v2.6 ③
+      if (res.v26BonusNext > 0) pts.push(t('v26BonusTime', { t: v26FmtSec(res.v26BonusNext) }));
       UIK.text(ctx, pts.join(' · '), x0, line3Y, { size: 9.5, weight: '700', color: '#ffd9c0', maxW: iw });
     }
   }
@@ -8224,6 +9103,7 @@ function p1bDoCraft(id){
     const st = P1B.setById(r.sets[0]);
     if (st) setTimeout(() => { try { toast(p1bT('p1bToastSetOn', { n: p1bTx(st.name) }), 1600); } catch (e) {} }, 900);
   }
+  trackAction('craft');
   saveState();
 }
 function p1bDoEquip(id){
@@ -8242,6 +9122,7 @@ function p1bDoHit(){
   if (!r.ok){ sfx.play('err'); if (r.reason === 'window_closed') toast(p1bT('p1bRaidNext', { t: p1bCountdown(r.nextAt - now) }), 1500); return; }
   sfx.play('crit');
   toast(p1bT('p1bToastRaidHit', { n: fmt(r.dmg), d: fmt(r.dealt) }), 1500);
+  trackAction('raid');
   if (r.killedNow){ sfx.play('bossDown'); setTimeout(() => { try { toast(p1bT('p1bRaidBossDown'), 2200); } catch (e) {} }, 700); }
   saveState();
 }
@@ -8269,6 +9150,7 @@ function p1bDoEx(id){
   }
   sfx.play('buy');
   toast(p1bT('p1bToastEx', { n: p1bTx(it.name) }), 1600);
+  trackAction('exchange');
   saveState();
 }
 function p1bDoStory(choiceId){
@@ -8279,6 +9161,7 @@ function p1bDoStory(choiceId){
   sfx.play('fanfare');
   toast(p1bT('p1bToastStory', { n: r.saal }), 1800);
   p1bLedgerSync(r.saal);
+  trackAction('story');
   saveState();
 }
 function p1bDoErrand(id){
@@ -8290,6 +9173,7 @@ function p1bDoErrand(id){
   sfx.play('quest');
   toast(p1bT('p1bToastErrand', { n: P1B.rewardText(er.reward, lang) }), 1800);
   p1bLedgerSync(r.saal);
+  trackAction('errand');
   saveState();
 }
 
@@ -8776,7 +9660,7 @@ function drawMarketPanel(y){
     UIK.text(ctx, (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%', x + aw - 5, y + 32, { size: 9.5, weight: '800', color: chg >= 0 ? '#5be38f' : '#ff6b7f', align: 'right', maxW: 46 });
   });
   y += ah + 8;
-  const chH = mob ? 64 : 104;
+  const chH = mob ? (((VC === 'portrait-phone' || VC === 'compact') && !v26GoalHidden) ? 44 : 64) : 104;   // v2.6 ③-1: 목표 칩이 쓴 높이만큼 모바일 차트를 줄여 속보 카운트다운 줄을 첫 화면 안에 유지
   drawMarketChart(x0, y, iw, chH);
   y += chH + 6;
   const a = market[selectedAsset];
@@ -8802,9 +9686,15 @@ function drawMarketPanel(y){
     UIK.button(ctx, 'trade:' + ac[0], x0 + i * (bw + 4), y, bw, bh, { label: t(ac[1]), size: 11, weight: '900', fill: ac[2] ? 'rgba(16,52,40,.95)' : 'rgba(60,18,28,.95)', accent: ac[2] ? '#5be38f' : '#ff6b7f', border: ac[2] ? 'rgba(91,227,143,.7)' : 'rgba(255,107,127,.7)', textColor: ac[2] ? '#8df0b4' : '#ff9aa8', padX: 2, radius: 8, onClick: () => { sfx.ensure(); const q = ac[0].indexOf('5') > 0 ? 5 : 1; if (ac[2]) buy(selectedAsset, q); else sell(selectedAsset, q); } });
   });
   y += bh + 8;
+  // v2.6 ③-1: 속보 줄 — '다음 속보 0:XX' 카운트다운 표시 · 줄을 누르면 지금 바로 시작(ndStartManual)
   ctx.fillStyle = '#4cd7ff'; UIK.rr(ctx, x0, y + 3, 36, 18, 3); ctx.fill();
   UIK.text(ctx, t('mktNews'), x0 + 18, y + 12.5, { size: 9.5, weight: '900', color: '#06131f', align: 'center', maxW: 34 });
-  UIK.text(ctx, newsKey ? t(newsKey, { a: assetName(newsAsset) }) : t('mktNewsStart'), x0 + 42, y + 12, { size: 9.5, weight: '700', color: '#cdd8f2', maxW: iw - 44 });
+  const _v26BonusOn = v26Mini.bonusT > 0;
+  const _v26Cd = _v26BonusOn ? t('v26BonusTime', { t: v26FmtSec(v26Mini.bonusT) }) : t('v26NextNews', { t: v26FmtSec(newsTimer * 1.1) });
+  v26Ui.newsLabel = _v26Cd; v26Ui.newsCd = Math.max(0, Math.ceil(newsTimer * 1.1));
+  UIK.text(ctx, newsKey ? t(newsKey, { a: assetName(newsAsset) }) : t('mktNewsStart'), x0 + 42, y + 12, { size: 9.5, weight: '700', color: '#cdd8f2', maxW: Math.max(30, iw - 42 - 106 - 4) });
+  UIK.text(ctx, _v26Cd, x0 + iw - 2, y + 12, { size: 9.5, weight: '900', color: _v26BonusOn ? '#ffd35c' : '#9fe8ff', align: 'right', maxW: 104 });
+  UIK.addHit({ id: 'v26NewsGo', x: x0, y: y - 8, w: iw, h: 44, onClick: () => { sfx.ensure(); ndStartManual(); } });   // 줄 전체 탭 → 지금 시작(스크롤 뷰포트 안에 온전히 보일 때 등록)
   y += 26;
   y += 8;
   UIK.text(ctx, t('mktNote'), x0, y + 6, { size: 9.5, weight: '600', color: 'rgba(150,168,205,.85)', maxW: iw });
@@ -10147,20 +11037,138 @@ function render(){
   if (modal === 'nick' || modal === 'inquiry' || modal === 'crosscode') placeHtmlInputs(false);
 }
 /* v2.4: 패널 상단 고정 3동선 바(44px) — 콘텐츠 뷰포트는 그 아래 */
-const PANEL_TOP_H = 52;
+let PANEL_TOP_H = 52;   // v2.6: 목표 칩 표시 중 100 · 접힘 52 (drawCoreBar 가 매 프레임 확정)
 function panelVp(p){ return { x: p.x, y: p.y + PANEL_TOP_H, w: p.w, h: Math.max(40, p.h - PANEL_TOP_H) }; }
+/* ============================================================================
+ * v2.6 ②③ — 체류 시간 1순위 레버 (목표 체인 · 대기 공백 제거 · 미니 이벤트)
+ *   · 신규 재화 0 · 강제 모달/전면 광고 0 · 세이브 가산은 state.p1.goal 1필드뿐(SAVE_SCHEMA 3 유지)
+ *   · 모든 타이머는 벽시계가 아니라 활성 체류(update 가 도는 보이는 시간) 기준
+ * ========================================================================== */
+const V26_GOAL_TYPES = ['mine', 'news_duel', 'harvest', 'upgrade', 'claim'];
+let v26GoalHidden = false;                 // 칩 접기(세션 한정 · × 버튼) — 목표 진행 자체는 계속
+const v26Ui = { newsLabel: '', goalLabel: '', newsCd: 0 };
+const v26Mini = { act: 0, nextAt: 300 + Math.random() * 300, count: 0, goldT: 0, farmT: 0, hotLeft: 0, bonusT: 0, d1Pending: false, d1Ack: '', sessionId: '', lastKind: '', fired: 0 };
+function trackAction(type){
+  try { if (PT) PT.recordAction(type); } catch (e) {}
+  try { v26GoalOnAction(type); } catch (e) {}
+}
+function v26GoalOnAction(type){
+  if (!state || !state.p1 || !state.p1.goal) return;
+  const g = state.p1.goal;
+  if (g.done) return;
+  const step = clamp(g.step | 0, 0, 4);
+  if (type !== V26_GOAL_TYPES[step]) return;
+  g.step = Math.min(5, step + 1);
+  if (g.step >= 5){ g.done = true; g.doneAt = Date.now(); toast(t('v26GoalDoneToast'), 2400); sfx.play('quest'); }
+  else { toast(t('v26GoalStepDone', { n: g.step }), 1500); sfx.play('click'); }
+  saveState();
+}
+function v26GoalText(){
+  const g = (state && state.p1) ? state.p1.goal : null;
+  if (!g || !g.done){
+    const step = g ? clamp(g.step | 0, 0, 5) : 0;
+    if (step === 0) return t('v26Goal1');
+    if (step === 1) return t('v26Goal2');
+    if (step === 2) return t('v26Goal3');
+    if (step === 3) return t('v26Goal4');
+    return t('v26Goal5');
+  }
+  try {
+    p1DailyCheck();
+    const M = state.p1.mis;
+    for (const m of P1_MISSIONS){
+      if (M.claimed.includes(m.id)) continue;
+      const cur = Math.min(m.target, M.prog[m.id] || 0);
+      const nm = t(P1_MISSION_KEY[m.id], { n: m.target });
+      if (cur >= m.target) return t('v26GoalClaimReady', { m: nm });
+      return t('v26GoalNext', { m: nm, p: cur, t: m.target });
+    }
+    if (p1ChestReady()) return t('v26GoalChestReady');
+  } catch (e) {}
+  return t('v26GoalAllDone');
+}
+function v26GoalGo(){
+  const g = (state && state.p1) ? state.p1.goal : null;
+  if (!g || g.done){ coreRewardGo(); return; }
+  const step = clamp(g.step | 0, 0, 4);
+  if (step === 0) quickMine();
+  else if (step === 1) ndStartManual();
+  else if (step === 2){ sfx.play('click'); setTab('farm'); panelScroll['farm'] = 0; }
+  else if (step === 3){ sfx.play('click'); setTab('upgrade'); panelScroll['upgrade'] = 0; }
+  else if (step === 4) coreRewardGo();
+}
+function v26DrawGoalChip(x0, iw, y){
+  if (v26GoalHidden) return;
+  const closeW = 44, gap = 4, chipW = Math.max(60, iw - closeW - gap);
+  const label = v26GoalText();
+  v26Ui.goalLabel = label;
+  UIK.button(ctx, 'v26Goal', x0, y, chipW, 44, { label: label, size: 10.5, weight: '900', fill: 'rgba(18,36,66,.96)', accent: '#4cd7ff', border: 'rgba(76,215,255,.6)', textColor: '#dcf4ff', padX: 6, radius: 8, onClick: () => { sfx.ensure(); v26GoalGo(); } });
+  UIK.button(ctx, 'v26GoalClose', x0 + chipW + gap, y, closeW, 44, { label: '✕', size: 12, weight: '900', fill: 'rgba(24,30,54,.96)', border: 'rgba(110,135,190,.5)', textColor: '#9fb0d4', padX: 4, radius: 8, onClick: () => { v26GoalHidden = true; sfx.play('click'); } });
+}
+function v26FmtSec(sec){ const s = Math.max(0, Math.round(sec)); return Math.floor(s / 60) + ':' + (s % 60 < 10 ? '0' : '') + (s % 60); }
+function v26GrowMult(){ return (v26Mini && v26Mini.farmT > 0) ? 1.5 : 1; }
+function v26NewsMult(){
+  let mult = 1, kind = '';
+  if (v26Mini.hotLeft > 0){ mult = 1.5; kind = 'hot'; }
+  if (v26Mini.bonusT > 0 && 1.3 > mult){ mult = 1.3; kind = 'bonus'; }
+  if (v26Mini.d1Pending && 1.5 > mult){ mult = 1.5; kind = 'd1'; }
+  return { mult: mult, kind: kind };
+}
+function v26ConsumeNews(mult){ if (mult > 1){ v26Mini.hotLeft = 0; v26Mini.bonusT = 0; v26Mini.d1Pending = false; } }
+function v26FireMini(force){
+  const kinds = ['gold', 'farm', 'hot'];
+  const k = (typeof force === 'string' && kinds.indexOf(force) >= 0) ? force : kinds[Math.floor(Math.random() * 3)];
+  v26Mini.lastKind = k;
+  if (k === 'gold'){ v26Mini.goldT = 20; toast(t('v26MiniGold'), 2200); }
+  else if (k === 'farm'){ v26Mini.farmT = 30; toast(t('v26MiniFarm'), 2200); }
+  else { v26Mini.hotLeft = 1; toast(t('v26MiniHot'), 2200); }
+  v26Mini.fired++;
+  try { sfx.play('event'); flash('255,240,170', 0.2, 0.22); addRing(player.x, player.y - 12, '#ffe066', 110, 5, 0.5); addParticles(player.x, player.y - 16, 24, '#ffe066', 200, 4, 80); } catch (e) {}
+  return k;
+}
+function v26MiniReset(sid){ v26Mini.act = 0; v26Mini.nextAt = 300 + Math.random() * 300; v26Mini.count = 0; v26Mini.goldT = 0; v26Mini.farmT = 0; v26Mini.hotLeft = 0; v26Mini.bonusT = 0; v26Mini.d1Pending = false; v26Mini.sessionId = sid || ''; }
+function v26MiniTick(dt){
+  try {
+    if (!(dt > 0)) return;
+    const ps = (PT && PT.getSession) ? PT.getSession() : null;
+    const sid = ps ? ps.session_id : '';
+    if (sid && sid !== v26Mini.sessionId){
+      if (v26Mini.sessionId) v26MiniReset(sid); else v26Mini.sessionId = sid;
+    }
+    if (ps && ps.d1_return === 1 && v26Mini.d1Ack !== ps.session_id){   // v2.6 ③-4: 어제도 놀던 사람의 오늘 첫 세션
+      v26Mini.d1Ack = ps.session_id; v26Mini.d1Pending = true;
+      setTimeout(() => { try { if (!document.hidden && !modal) toast(t('v26D1Banner'), 2600); } catch (e) {} }, 5400);
+    }
+    if (v26Mini.goldT > 0) v26Mini.goldT = Math.max(0, v26Mini.goldT - dt);
+    if (v26Mini.farmT > 0) v26Mini.farmT = Math.max(0, v26Mini.farmT - dt);
+    if (v26Mini.bonusT > 0) v26Mini.bonusT = Math.max(0, v26Mini.bonusT - dt);
+    if (modal || boss || nd.st !== 'idle' || surprise.cur) return;   // 다른 연출·이벤트와 겹치면 조용히 대기(간섭 0)
+    if (v26Mini.count >= 4) return;                                  // 세션당 최대 4회
+    v26Mini.act += dt;
+    if (v26Mini.act >= v26Mini.nextAt){
+      v26Mini.act = 0;
+      v26Mini.nextAt = 300 + Math.random() * 300;
+      v26Mini.count++;
+      v26FireMini();
+    }
+  } catch (e) {}
+}
 function drawCoreBar(){
   const p = LY.panel, pad = 6, x0 = p.x + pad, iw = p.w - pad * 2;
   const bw = Math.floor((iw - 8) / 3), y = p.y + 4, bh = 44;
   const claim = claimableCount() + (p2().offlinePending ? 1 : 0);
   UIK.button(ctx, 'coreMine', x0, y, bw, bh, { label: t('coreMine'), size: 10.5, weight: '900', fill: 'rgba(64,46,12,.96)', accent: '#ffc84a', border: 'rgba(255,200,74,.85)', textColor: '#ffe58a', padX: 3, radius: 8, onClick: () => { sfx.ensure(); quickMine(); } });
-  UIK.button(ctx, 'coreNews', x0 + bw + 4, y, bw, bh, { label: t('coreNews'), size: 10.5, weight: '900', fill: 'rgba(64,22,34,.96)', accent: '#ff8a5c', border: 'rgba(255,138,92,.85)', textColor: '#ffe0c8', padX: 3, radius: 8, onClick: () => { sfx.ensure(); ndStartManual(); } });
+  UIK.button(ctx, 'coreNews', x0 + bw + 4, y, bw, bh, { label: t('coreNews'), size: 10.5, weight: '900', fill: 'rgba(64,22,34,.96)', accent: '#ff8a5c', border: 'rgba(255,138,92,.85)', textColor: '#ffe0c8', padX: 3, radius: 8, textDy: -5, onClick: () => { sfx.ensure(); ndStartManual(); } });
   UIK.button(ctx, 'coreReward', x0 + (bw + 4) * 2, y, bw, bh, { label: t('coreReward'), size: 10.5, weight: '900', fill: 'rgba(16,52,40,.96)', accent: '#5be38f', border: 'rgba(91,227,143,.85)', textColor: '#c8ffe0', padX: 3, radius: 8, onClick: () => { sfx.ensure(); coreRewardGo(); } });
+  // v2.6 ③-1: 속보 버튼 2번째 줄에 다음 속보 카운트다운(또는 보너스 타임) — 항상 보이는 자리
+  { const _v26c = v26Mini.bonusT > 0 ? ('★ ' + v26FmtSec(v26Mini.bonusT)) : ('⏳ ' + v26FmtSec(newsTimer * 1.1)); UIK.text(ctx, _v26c, x0 + (bw + 4) + bw / 2, y + 35, { size: 9.5, weight: '900', color: v26Mini.bonusT > 0 ? '#ffd35c' : '#9fe8ff', align: 'center', maxW: bw - 8 }); }
   if (claim > 0){
     const bx = x0 + (bw + 4) * 2 + bw - 9, by = y + 9;
     ctx.save(); ctx.fillStyle = '#ff5a78'; ctx.beginPath(); ctx.arc(bx, by, 8, 0, 7); ctx.fill(); ctx.restore();
     UIK.text(ctx, String(claim > 99 ? '99+' : claim), bx, by + 0.5, { size: 9.5, weight: '900', color: '#fff', align: 'center', maxW: 20 });
   }
+  v26DrawGoalChip(x0, iw, y + bh + 4);   // v2.6 ②: 1줄 상시 목표 배지(+ × 접기 44px)
+  PANEL_TOP_H = v26GoalHidden ? 52 : 100;   // v2.6: 칩을 접으면 기존 52 로 복귀
 }
 function drawSidebar(){
   const s = LY.side;
@@ -10365,6 +11373,7 @@ function bindInput(){
   window.addEventListener('resize', resizeAll);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { resizeAll(); try { placeHtmlInputs(true); } catch (e) {} });
   document.addEventListener('visibilitychange', () => {
+    if (PT) PT.onVisibility(document.hidden);   // v2.6 ①: 숨김 20초 미만=같은 세션 · 20초 이상=tab_hidden 종료
     if (document.hidden){ persistNow(); }
     else if (activeTab === 'rank') fetchRank();
   });
@@ -10498,6 +11507,7 @@ function update(dt){
   updateNewsDuel(dt);
   p1Tick -= dt; if (p1Tick <= 0){ p1Tick = 2; p1DailyCheck(); }
   p1bTick(dt);
+  v26MiniTick(dt);   // v2.6 ③-2: 활성 체류 300~600초마다 미니 이벤트(세션당 최대 4회 · 비차단)
   // v2.4: 오프라인 수확 EMA(초당 1회 갱신) · 문맥형 제안 배너 타이머
   emaT += dt;
   if (emaT >= 1){ const rate = emaAcc / emaT; p2().ema = clamp((p2().ema || 0) * 0.8 + rate * 0.2, 0, 500); emaAcc = 0; emaT = 0; }
@@ -10529,7 +11539,7 @@ function update(dt){
     p.pulse += dt;
     if (!state.farm[p.crop]) continue;
     if (!p.ripe){
-      p.t -= dt * styleMods().growSpeed * p1bGrowSpeedMult();   // v2.5: P1-B 작물 성장 시간 −%
+      p.t -= dt * styleMods().growSpeed * p1bGrowSpeedMult() * v26GrowMult();   // v2.5: P1-B 성장 −% · v2.6 ③-2: 풍년 ×1.5
       if (p.t <= 0){ p.ripe = true; p.t = 0; addParticles(p.x, p.y - 16, 8, '#ffd35c', 80, 3); }
     }
   }
@@ -10564,6 +11574,7 @@ let lastT = 0;
 function frame(now){
   const rdt = Math.min(0.05, (now - lastT) / 1000 || 0);
   lastT = now;
+  if (PT) PT.tick(rdt * 1000);   // v2.6 ①: 화면이 보이는 동안의 체류(active) 적립 — hitstop 과 무관
   if (hitstop > 0) hitstop -= rdt;
   else update(rdt);
   render();
@@ -10658,6 +11669,7 @@ function maybeAutoPost(){
 function init(){
   loadState();
   p1DailyCheck();
+  PT = PlaytimeTelemetry.create({});   // v2.6 ①: 로컬 체류/이탈 계측 시작(서버 0 · 새 외부 요청 0)
   sfx.on = state.sound !== false;
   initMarket();
   resetNodes();
@@ -10710,7 +11722,12 @@ function init(){
 
   // QA / 테스트 하네스 (읽기·검증용)
   window.__ssalmeok = {
-    version: 'v2.5',
+    version: 'v2.6',
+    playtime: () => PT, getPlaytimeSummary: () => (PT ? PT.getSummary() : null),
+    getV26: () => ({ goal: state.p1 && state.p1.goal ? JSON.parse(JSON.stringify(state.p1.goal)) : null, goalHidden: v26GoalHidden, goalLabel: v26Ui.goalLabel, newsLabel: v26Ui.newsLabel, mini: JSON.parse(JSON.stringify(v26Mini)), growMult: v26GrowMult(), newsMult: v26NewsMult(), toast: toastMsg, panelTopH: PANEL_TOP_H }),
+    v26MiniFire: (k) => v26FireMini(k),
+    v26MiniSet: (patch) => { if (patch && typeof patch === 'object'){ for (const k of ['goldT', 'farmT', 'hotLeft', 'bonusT', 'act', 'nextAt', 'count', 'd1Pending']) if (k in patch) v26Mini[k] = patch[k]; } return JSON.parse(JSON.stringify(v26Mini)); },
+    v26GoalGo: () => v26GoalGo(),
     getVc: () => VC,
     saveNow: () => persistNow(),
     exportSave: () => exportSaveJSON(),
